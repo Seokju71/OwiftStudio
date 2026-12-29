@@ -1,0 +1,139 @@
+{
+  "format": "owbnk",
+  "version": 1,
+  "name": "owift_default",
+  "instruments": [
+    {
+      "name": "lead",
+      "engine": "chip",
+      "wave": 0,
+      "duty": 0.25,
+      "attack": 0.006,
+      "decay": 0.14,
+      "sustain": 0.6,
+      "release": 0.16,
+      "pitchSweep": 0.0
+    },
+    {
+      "name": "flute",
+      "engine": "chip",
+      "wave": 1,
+      "duty": 0.5,
+      "attack": 0.035,
+      "decay": 0.1,
+      "sustain": 0.72,
+      "release": 0.22,
+      "pitchSweep": 0.0
+    },
+    {
+      "name": "pad",
+      "engine": "chip",
+      "wave": 2,
+      "duty": 0.5,
+      "attack": 0.09,
+      "decay": 0.2,
+      "sustain": 0.65,
+      "release": 0.35,
+      "pitchSweep": 0.0
+    },
+    {
+      "name": "bass",
+      "engine": "chip",
+      "wave": 0,
+      "duty": 0.5,
+      "attack": 0.004,
+      "decay": 0.12,
+      "sustain": 0.42,
+      "release": 0.09,
+      "pitchSweep": 0.0
+    },
+    {
+      "name": "kick",
+      "engine": "chip",
+      "wave": 1,
+      "duty": 0.5,
+      "attack": 0.002,
+      "decay": 0.11,
+      "sustain": 0.0,
+      "release": 0.05,
+      "pitchSweep": -480.0
+    },
+    {
+      "name": "snare",
+      "engine": "chip",
+      "wave": 3,
+      "duty": 0.5,
+      "attack": 0.002,
+      "decay": 0.12,
+      "sustain": 0.0,
+      "release": 0.04,
+      "pitchSweep": -900.0
+    },
+    {
+      "name": "hihat",
+      "engine": "chip",
+      "wave": 3,
+      "duty": 0.5,
+      "attack": 0.001,
+      "decay": 0.035,
+      "sustain": 0.0,
+      "release": 0.02,
+      "pitchSweep": 0.0
+    },
+    {
+      "name": "fm_epiano",
+      "engine": "fm",
+      "algorithm": 1,
+      "feedback": 0.08,
+      "ratio": [1.0, 1.0, 14.0, 1.0],
+      "level": [0.8, 0.9, 0.45, 0.8],
+      "index": [0.35, 0.0, 0.25, 0.0],
+      "decayMul": [0.9997, 0.9999, 0.999, 0.99985],
+      "wave": [0, 0, 0, 0]
+    },
+    {
+      "name": "fm_brass",
+      "engine": "fm",
+      "algorithm": 0,
+      "feedback": 0.32,
+      "ratio": [1.0, 1.0, 2.0, 1.0],
+      "level": [0.9, 0.7, 0.6, 1.0],
+      "index": [0.42, 0.3, 0.22, 0.0],
+      "decayMul": [0.99985, 0.9999, 0.9998, 0.99992],
+      "wave": [1, 0, 2, 0]
+    },
+    {
+      "name": "fm_bass",
+      "engine": "fm",
+      "algorithm": 1,
+      "feedback": 0.28,
+      "ratio": [1.0, 1.0, 2.0, 1.0],
+      "level": [0.95, 1.0, 0.6, 0.8],
+      "index": [0.55, 0.0, 0.3, 0.0],
+      "decayMul": [0.9994, 0.99985, 0.9993, 0.9998],
+      "wave": [1, 0, 0, 0]
+    },
+    {
+      "name": "fm_bell",
+      "engine": "fm",
+      "algorithm": 2,
+      "feedback": 0.12,
+      "ratio": [3.5, 1.0, 7.0, 1.0],
+      "level": [0.85, 0.8, 0.55, 1.0],
+      "index": [0.45, 0.4, 0.25, 0.0],
+      "decayMul": [0.9996, 0.9998, 0.9995, 0.99992],
+      "wave": [0, 0, 3, 0]
+    },
+    {
+      "name": "fm_organ",
+      "engine": "fm",
+      "algorithm": 3,
+      "feedback": 0.05,
+      "ratio": [0.5, 1.0, 2.0, 4.0],
+      "level": [0.8, 0.9, 0.65, 0.35],
+      "index": [0.0, 0.0, 0.0, 0.0],
+      "decayMul": [0.99998, 0.99998, 0.99998, 0.99998],
+      "wave": [0, 0, 0, 0]
+    }
+  ]
+}

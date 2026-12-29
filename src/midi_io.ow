@@ -1,0 +1,185 @@
+// src/midi_io.ow — Pure Owift polyphonic MIDI I/O + Retrospective Recording Buffer (0 @objc, 0 .h)
+// Implements real-time CoreMIDI input polling via owift_audio.midi_in + live VoicePool (48..63)
+// and an always-on 2,048-event circular retrospective capture buffer for future recording.
+// MIDI output APIs are stubbed here for future implementation.
+import cocoa_ui.app as ui
+import owift_audio.midi as midi
+import owift_audio.midi_in as midi_in
+import voice_pool as vp
+import model as mdl
+import song_io as song
+
+let LIVE_MIDI_OWNER: i32 = -100;
+let RETRO_MAX_EVENTS: i32 = 2048;
+
+class RetroMidiEvent* : NSObject {
+    var timeSec*: f64 = 0.0;
+    var beat*: f64 = 0.0;
+    var wasPlaying*: bool = false;
+    var trackIdx*: i32 = 0;
+    var status*: i32 = 0;
+    var note*: i32 = 0;
+    var velocity*: i32 = 0;
+}
+
+class MidiIO* : NSObject {
+    var _input: midi_in.MidiInput?;
+    var inReady*: bool = false;
+    var inDeviceCount*: i32 = 0;
+    var inSummary*: String = "MIDI In: closed";
+
+    // Always-on retrospective MIDI recording circular buffer
+    var _retroBuf: [RetroMidiEvent] = [];
+    var _retroHead: i32 = 0;
+    var _retroCount: i32 = 0;
+
+    // MIDI Output state (reserved for future implementation)
+    var outReady*: bool = false;
+    var outSummary*: String = "MIDI Out: not implemented";
+
+    // --- Retrospective Buffer API ---
+
+    fn _push_retro(timeSec: f64, beat: f64, wasPlaying: bool, trackIdx: i32, status: i32, note: i32, vel: i32) -> void {
+        let ev = RetroMidiEvent();
+        ev.timeSec = timeSec;
+        ev.beat = beat;
+        ev.wasPlaying = wasPlaying;
+        ev.trackIdx = trackIdx;
+        ev.status = status;
+        ev.note = note;
+        ev.velocity = vel;
+
+        if (self._retroBuf.count as i32) < RETRO_MAX_EVENTS {
+            self._retroBuf.append(ev);
+            self._retroHead = (self._retroBuf.count as i32) % RETRO_MAX_EVENTS;
+            self._retroCount = self._retroBuf.count as i32;
+        } else {
+            self._retroBuf[self._retroHead as usize] = ev;
+            self._retroHead = (self._retroHead + 1) % RETRO_MAX_EVENTS;
+            self._retroCount = RETRO_MAX_EVENTS;
+        }
+    }
+
+    fn retro_count*() -> i32 {
+        return self._retroCount;
+    }
+
+    fn retro_clear*() -> void {
+        self._retroBuf = [];
+        self._retroHead = 0;
+        self._retroCount = 0;
+    }
+
+    // Returns captured events in chronological order (oldest -> newest)
+    fn retro_snapshot*() -> [RetroMidiEvent] {
+        var out: [RetroMidiEvent] = [];
+        let n = self._retroCount;
+        if n == 0 { return out; }
+        let cap = self._retroBuf.count as i32;
+        var start: i32 = 0;
+        if n == RETRO_MAX_EVENTS {
+            start = self._retroHead;
+        }
+        var i: i32 = 0;
+        while i < n {
+            let idx = ((start + i) % cap) as usize;
+            out.append(self._retroBuf[idx]);
+            i = i + 1;
+        }
+        return out;
+    }
+
+    // --- MIDI Input (polyphonic + retrospective capture) ---
+
+    fn open_input*() -> bool {
+        self.close_input();
+        let mi = midi_in.MidiInput();
+        let ok = mi.open_named("OwiftStudioMIDI", "OwiftStudioIn");
+        if !ok {
+            self.inReady = false;
+            self.inDeviceCount = 0;
+            self.inSummary = mi.summary;
+            return false;
+        }
+        self._input = mi;
+        self.inReady = true;
+        self.inDeviceCount = mi.deviceCount;
+        self.inSummary = mi.summary;
+        return true;
+    }
+
+    fn close_input*() -> void {
+        if let mi = self._input {
+            mi.close();
+            self._input = nil;
+        }
+        self.inReady = false;
+        self.inDeviceCount = 0;
+        self.inSummary = "MIDI In: closed";
+    }
+
+    // Drains queued MIDI input events, captures into retrospective buffer, and plays polyphonically.
+    fn poll_into*(m: mdl.StudioModel) -> i32 {
+        guard let mi = self._input else { return 0; }
+        if !self.inReady || !m.audioReady { return 0; }
+        if (m.tracks.count as i64) == 0 { return 0; }
+
+        var tIdx = m.selectedTrack;
+        let maxT = (m.tracks.count as i32) - 1;
+        if tIdx < 0 { tIdx = 0; }
+        if tIdx > maxT { tIdx = maxT; }
+        let t = m.tracks[tIdx as usize];
+        var isFm: bool = false;
+        if t.engine == "fm" { isFm = true; }
+
+        var processed: i32 = 0;
+        while processed < 64 {
+            let (hasEvt, status, note, vel) = mi.poll();
+            if !hasEvt { break; }
+            processed = processed + 1;
+
+            // Always capture Note On/Off into retrospective recording ring buffer
+            if status == 144 || status == 128 {
+                self._push_retro(ui.now_sec(), m.playheadBeat, m.isPlaying, tIdx, status, note, vel);
+            }
+
+            if status == 144 && vel > 0 { // 0x90 Note On
+                let v01 = ((vel as f32) / (127.0 as f32)) * t.volume;
+                let _ = m.voices.note_on(isFm, LIVE_MIDI_OWNER, note, v01, t.pan, t.instrument);
+            } else if status == 128 || (status == 144 && vel == 0) { // 0x80 Note Off or vel=0
+                m.voices.note_off(isFm, LIVE_MIDI_OWNER, note);
+            }
+        }
+        return processed;
+    }
+
+    // --- MIDI Output (reserved stubs for future implementation) ---
+
+    fn list_outputs*() -> [String] {
+        return midi.list_destinations();
+    }
+
+    fn open_output*(index: i32) -> bool {
+        let _ = index;
+        self.outReady = false;
+        self.outSummary = "MIDI Out: not implemented";
+        return false;
+    }
+
+    fn send_note_on*(ch: i32, note: i32, vel: i32) -> void {
+        let _ = ch; let _ = note; let _ = vel;
+    }
+
+    fn send_note_off*(ch: i32, note: i32) -> void {
+        let _ = ch; let _ = note;
+    }
+
+    fn close_output*() -> void {
+        self.outReady = false;
+    }
+
+    fn close_all*() -> void {
+        self.close_input();
+        self.close_output();
+    }
+}

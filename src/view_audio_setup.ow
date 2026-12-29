@@ -1,0 +1,325 @@
+// src/view_audio_setup.ow — Pure Owift Audio Setup window (CoreAudio / ASIO / Device / Sample Rate / Bit Depth / Buffer)
+// 0 @objc, 0 .h
+import owift_metal.ui_sdf as mtl
+import owift_audio.devices as devs
+import cocoa_ui.app as ui
+import model as mdl
+import widgets as wg
+
+class AudioSetupController* : NSObject {
+    var win*: ui.AppWindow?;
+    var view*: mtl.SdfView?;
+    var model*: mdl.StudioModel?;
+
+    var _devNames: [String] = [];
+    var _devIds: [i32] = [];
+    var _selDriver: i32 = 0; // 0=CoreAudio Native, 1=CoreAudio Low-Latency, 2=ASIO (Windows/Future)
+    var _selDevIdx: i32 = 0; // 0 = System Default, 1..N = enumerated devices
+    var _selSrIdx: i32 = 0;  // 0=44100, 1=48000, 2=88200, 3=96000
+    var _selBitIdx: i32 = 2; // 0=16-bit, 1=24-bit, 2=32-bit Float
+    var _selBufIdx: i32 = 1; // 0=128, 1=256, 2=512, 3=1024
+    var _feedback: String = "Select CoreAudio device, sample rate, bit depth, and buffer size.";
+
+    fn refresh_devices*() -> void {
+        self._devNames = ["System Default"];
+        self._devIds = [0];
+        let names = devs.list_output_devices();
+        let ids = devs.list_output_device_ids();
+        var i: i64 = 0;
+        while i < (names.count as i64) && i < (ids.count as i64) {
+            self._devNames.append(names[i as usize]);
+            self._devIds.append(ids[i as usize]);
+            i = i + 1;
+        }
+        if (self._selDevIdx as i64) >= (self._devNames.count as i64) {
+            self._selDevIdx = 0;
+        }
+    }
+
+    fn _sr_value(idx: i32) -> i32 {
+        if idx == 1 { return 48000; }
+        if idx == 2 { return 88200; }
+        if idx == 3 { return 96000; }
+        return 44100;
+    }
+
+    fn _bit_value(idx: i32) -> i32 {
+        if idx == 0 { return 16; }
+        if idx == 1 { return 24; }
+        return 32;
+    }
+
+    fn _buf_value(idx: i32) -> i32 {
+        if idx == 0 { return 128; }
+        if idx == 2 { return 512; }
+        if idx == 3 { return 1024; }
+        return 256;
+    }
+
+    fn _apply() -> void {
+        guard let m = self.model else { return; }
+        if self._selDriver == 2 {
+            self._feedback = "ASIO is Windows-only; macOS uses CoreAudio Native.";
+            self._selDriver = 0;
+        }
+        let devId = self._devIds[self._selDevIdx as usize];
+        let devName = self._devNames[self._selDevIdx as usize];
+        let sr = self._sr_value(self._selSrIdx);
+        let bits = self._bit_value(self._selBitIdx);
+        var buf = self._buf_value(self._selBufIdx);
+        if self._selDriver == 1 && buf > 128 {
+            buf = 128;
+            self._selBufIdx = 0;
+        }
+        let ok = m.apply_audio_settings(devId, devName, sr, bits, buf);
+        if ok {
+            let lat10 = (((buf as f64) / (sr as f64)) * 10000.0 + 0.5) as i32;
+            self._feedback = "Applied: ${devName} · ${sr} Hz · ${bits}-bit · ${buf} smp (${lat10 / 10}.${lat10 % 10} ms)";
+        } else {
+            self._feedback = "Failed to open ${devName} at ${sr} Hz (check device support).";
+        }
+        if let v = self.view { v.refresh(); }
+    }
+
+    fn build_geometry(w: f64, h: f64) -> void {
+        guard let v = self.view else { return; }
+        let b = v.batch();
+        let wf = w as f32;
+        let hf = h as f32;
+        let zeroC = mtl.rgb(0, 0, 0);
+
+        // Top header bar
+        b.rect(0.0 as f32, 0.0 as f32, wf, 36.0 as f32, 0.0 as f32, 0.0 as f32, 0.06 as f32, mtl.rgb(70, 70, 75), zeroC);
+        b.rect(0.0 as f32, 35.0 as f32, wf, 1.0 as f32, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(24, 24, 26), zeroC);
+
+        // 1. Audio Driver Mode pills (y = 66)
+        var di: i32 = 0;
+        while di < 3 {
+            let bx = (18.0 as f32) + (di as f32) * (174.0 as f32);
+            var fill = mtl.rgb(62, 62, 66);
+            var border = mtl.rgb(34, 34, 38);
+            if di == self._selDriver { fill = mtl.rgb(44, 114, 198); border = mtl.rgb(122, 178, 245); }
+            else if di == 2 { fill = mtl.rgb(50, 50, 54); }
+            b.rect(bx, 66.0 as f32, 166.0 as f32, 26.0 as f32, 4.0 as f32, 1.0 as f32, 0.06 as f32, fill, border);
+            di = di + 1;
+        }
+
+        // 2. Output Device list box (y = 122..254) + Refresh button
+        b.rect(wf - (126.0 as f32), 100.0 as f32, 108.0 as f32, 20.0 as f32, 3.5 as f32, 1.0 as f32, 0.05 as f32, mtl.rgb(66, 66, 72), mtl.rgb(34, 34, 38));
+        b.rect(18.0 as f32, 124.0 as f32, wf - (36.0 as f32), 132.0 as f32, 4.0 as f32, 1.0 as f32, 0.0 as f32, mtl.rgb(34, 34, 38), mtl.rgb(22, 22, 24));
+        var i: i32 = 0;
+        while i < (self._devNames.count as i32) && i < 5 {
+            let ry = (128.0 as f32) + (i as f32) * (25.0 as f32);
+            var rowFill = mtl.rgb(44, 44, 48);
+            if i == self._selDevIdx { rowFill = mtl.rgb(52, 160, 76); }
+            b.rect(22.0 as f32, ry, wf - (44.0 as f32), 22.0 as f32, 3.0 as f32, 0.0 as f32, 0.05 as f32, rowFill, zeroC);
+            i = i + 1;
+        }
+
+        // 3. Sample Rate pills (y = 286)
+        var si: i32 = 0;
+        while si < 4 {
+            let bx = (18.0 as f32) + (si as f32) * (130.0 as f32);
+            var fill = mtl.rgb(62, 62, 66);
+            var border = mtl.rgb(34, 34, 38);
+            if si == self._selSrIdx { fill = mtl.rgb(44, 114, 198); border = mtl.rgb(122, 178, 245); }
+            b.rect(bx, 286.0 as f32, 122.0 as f32, 26.0 as f32, 4.0 as f32, 1.0 as f32, 0.06 as f32, fill, border);
+            si = si + 1;
+        }
+
+        // 4. Bit Depth pills (y = 342)
+        var bi: i32 = 0;
+        while bi < 3 {
+            let bx = (18.0 as f32) + (bi as f32) * (174.0 as f32);
+            var fill = mtl.rgb(62, 62, 66);
+            var border = mtl.rgb(34, 34, 38);
+            if bi == self._selBitIdx { fill = mtl.rgb(44, 114, 198); border = mtl.rgb(122, 178, 245); }
+            b.rect(bx, 342.0 as f32, 166.0 as f32, 26.0 as f32, 4.0 as f32, 1.0 as f32, 0.06 as f32, fill, border);
+            bi = bi + 1;
+        }
+
+        // 5. Buffer Size / Latency pills (y = 398)
+        var fi: i32 = 0;
+        while fi < 4 {
+            let bx = (18.0 as f32) + (fi as f32) * (130.0 as f32);
+            var fill = mtl.rgb(62, 62, 66);
+            var border = mtl.rgb(34, 34, 38);
+            if fi == self._selBufIdx { fill = mtl.rgb(44, 114, 198); border = mtl.rgb(122, 178, 245); }
+            b.rect(bx, 398.0 as f32, 122.0 as f32, 26.0 as f32, 4.0 as f32, 1.0 as f32, 0.06 as f32, fill, border);
+            fi = fi + 1;
+        }
+
+        // Bottom Apply button + Status bar
+        b.rect(0.0 as f32, hf - (52.0 as f32), wf, 52.0 as f32, 0.0 as f32, 0.0 as f32, 0.04 as f32, mtl.rgb(48, 48, 52), zeroC);
+        b.rect(wf - (176.0 as f32), hf - (40.0 as f32), 158.0 as f32, 28.0 as f32, 5.0 as f32, 1.0 as f32, 0.10 as f32, mtl.rgb(52, 168, 86), mtl.rgb(28, 96, 48));
+    }
+
+    fn draw_labels(w: f64, h: f64) -> void {
+        wg.draw_text_rgb("Audio Setup — CoreAudio / Device / Sample Rate / Bit Depth", 16.0, 11.0, 12.0, 0.94, 0.94, 0.94, true, wg.ALIGN_LEFT, w - 32.0);
+
+        wg.draw_text_rgb("Audio Driver / Mode", 18.0, 48.0, 10.5, 0.72, 0.72, 0.76, true, wg.ALIGN_LEFT, 240.0);
+        let drivers = ["CoreAudio (macOS)", "CoreAudio Low-Latency", "ASIO (Windows / Future)"];
+        var di: i32 = 0;
+        while di < 3 {
+            let bx = 18.0 + (di as f64) * 174.0;
+            var tc: f64 = 0.92;
+            if di == 2 { tc = 0.56; }
+            wg.draw_text_rgb(drivers[di as usize], bx, 72.0, 10.0, tc, tc, tc, di == self._selDriver, wg.ALIGN_CENTER, 166.0);
+            di = di + 1;
+        }
+
+        wg.draw_text_rgb("Output Device (CoreAudio)", 18.0, 103.0, 10.5, 0.72, 0.72, 0.76, true, wg.ALIGN_LEFT, 240.0);
+        wg.draw_text_rgb("Refresh Devices", w - 126.0, 104.0, 9.5, 0.90, 0.90, 0.92, true, wg.ALIGN_CENTER, 108.0);
+        var i: i32 = 0;
+        while i < (self._devNames.count as i32) && i < 5 {
+            let ry = 132.0 + (i as f64) * 25.0;
+            wg.draw_text_rgb(self._devNames[i as usize], 30.0, ry, 10.5, 0.94, 0.94, 0.94, i == self._selDevIdx, wg.ALIGN_LEFT, w - 60.0);
+            i = i + 1;
+        }
+
+        wg.draw_text_rgb("Sample Rate", 18.0, 268.0, 10.5, 0.72, 0.72, 0.76, true, wg.ALIGN_LEFT, 200.0);
+        let srs = ["44100 Hz", "48000 Hz", "88200 Hz", "96000 Hz"];
+        var si: i32 = 0;
+        while si < 4 {
+            wg.draw_text_rgb(srs[si as usize], 18.0 + (si as f64) * 130.0, 292.0, 10.5, 0.93, 0.93, 0.93, si == self._selSrIdx, wg.ALIGN_CENTER, 122.0);
+            si = si + 1;
+        }
+
+        wg.draw_text_rgb("Bit Depth", 18.0, 324.0, 10.5, 0.72, 0.72, 0.76, true, wg.ALIGN_LEFT, 200.0);
+        let bits = ["16-bit Int", "24-bit Int", "32-bit Float (Native)"];
+        var bi: i32 = 0;
+        while bi < 3 {
+            wg.draw_text_rgb(bits[bi as usize], 18.0 + (bi as f64) * 174.0, 348.0, 10.5, 0.93, 0.93, 0.93, bi == self._selBitIdx, wg.ALIGN_CENTER, 166.0);
+            bi = bi + 1;
+        }
+
+        let curSr = self._sr_value(self._selSrIdx) as f64;
+        wg.draw_text_rgb("I/O Buffer Size (Hardware Latency)", 18.0, 380.0, 10.5, 0.72, 0.72, 0.76, true, wg.ALIGN_LEFT, 300.0);
+        var fi: i32 = 0;
+        while fi < 4 {
+            let bf = self._buf_value(fi);
+            let ms10 = (((bf as f64) / curSr) * 10000.0 + 0.5) as i32;
+            wg.draw_text_rgb("${bf} (${ms10 / 10}.${ms10 % 10} ms)", 18.0 + (fi as f64) * 130.0, 404.0, 10.0, 0.93, 0.93, 0.93, fi == self._selBufIdx, wg.ALIGN_CENTER, 122.0);
+            fi = fi + 1;
+        }
+
+        wg.draw_text_rgb(self._feedback, 18.0, h - 33.0, 10.0, 0.62, 0.88, 0.68, false, wg.ALIGN_LEFT, w - 204.0);
+        wg.draw_text_rgb("Apply & Restart Audio", w - 176.0, h - 33.0, 10.5, 0.96, 0.96, 0.96, true, wg.ALIGN_CENTER, 158.0);
+    }
+
+    fn handle_mouse_down(x: f64, y: f64, clicks: i32) -> void {
+        let _ = clicks;
+        guard let v = self.view else { return; }
+        let wf = v.width();
+        let hf = v.height();
+
+        // Driver pills
+        if y >= 66.0 && y <= 92.0 {
+            var di: i32 = 0;
+            while di < 3 {
+                let bx = 18.0 + (di as f64) * 174.0;
+                if x >= bx && x <= bx + 166.0 {
+                    if di == 2 {
+                        self._feedback = "ASIO is Windows-only; macOS uses CoreAudio Native.";
+                    } else {
+                        self._selDriver = di;
+                        if di == 1 { self._selBufIdx = 0; }
+                    }
+                    v.refresh();
+                    return;
+                }
+                di = di + 1;
+            }
+        }
+
+        // Refresh Devices button
+        if y >= 100.0 && y <= 120.0 && x >= wf - 126.0 && x <= wf - 18.0 {
+            self.refresh_devices();
+            self._feedback = "Found ${(self._devNames.count as i32) - 1} CoreAudio output device(s).";
+            v.refresh();
+            return;
+        }
+
+        // Device list rows
+        if y >= 128.0 && y <= 253.0 && x >= 22.0 && x <= wf - 22.0 {
+            let idx = ((y - 128.0) / 25.0) as i32;
+            if idx >= 0 && (idx as i64) < (self._devNames.count as i64) {
+                self._selDevIdx = idx;
+                v.refresh();
+                return;
+            }
+        }
+
+        // Sample Rate pills
+        if y >= 286.0 && y <= 312.0 {
+            var si: i32 = 0;
+            while si < 4 {
+                let bx = 18.0 + (si as f64) * 130.0;
+                if x >= bx && x <= bx + 122.0 { self._selSrIdx = si; v.refresh(); return; }
+                si = si + 1;
+            }
+        }
+
+        // Bit Depth pills
+        if y >= 342.0 && y <= 368.0 {
+            var bi: i32 = 0;
+            while bi < 3 {
+                let bx = 18.0 + (bi as f64) * 174.0;
+                if x >= bx && x <= bx + 166.0 { self._selBitIdx = bi; v.refresh(); return; }
+                bi = bi + 1;
+            }
+        }
+
+        // Buffer Size pills
+        if y >= 398.0 && y <= 424.0 {
+            var fi: i32 = 0;
+            while fi < 4 {
+                let bx = 18.0 + (fi as f64) * 130.0;
+                if x >= bx && x <= bx + 122.0 { self._selBufIdx = fi; v.refresh(); return; }
+                fi = fi + 1;
+            }
+        }
+
+        // Apply button
+        if y >= hf - 40.0 && y <= hf - 12.0 && x >= wf - 176.0 && x <= wf - 18.0 {
+            self._apply();
+            return;
+        }
+    }
+
+    fn open_or_toggle*() -> void {
+        guard let w = self.win else { return; }
+        if w.isVisible() && w.isKeyWindow() {
+            w.hide();
+        } else {
+            self.refresh_devices();
+            w.show();
+            if let v = self.view { v.refresh(); }
+        }
+    }
+}
+
+fn make_audio_setup*(m: mdl.StudioModel) -> AudioSetupController {
+    let ac = AudioSetupController();
+    ac.model = m;
+    ac.refresh_devices();
+
+    let w = ui.window("Audio Setup — Owift Studio", 560.0, 492.0);
+    w.setReleasedWhenClosed(false);
+    w.setDarkAppearance();
+
+    let v = mtl.make_view(0.0, 0.0, 560.0, 492.0);
+    v.set_full_autoresize();
+    v.on_build_geometry((bw: f64, bh: f64) -> void { ac.build_geometry(bw, bh); });
+    v.on_draw_labels((lw: f64, lh: f64) -> void { ac.draw_labels(lw, lh); });
+    v.on_mouse_down((x: f64, y: f64, c: i32) -> void { ac.handle_mouse_down(x, y, c); });
+    v.on_key_down((kc: i32, fl: ui64) -> void {
+        let _ = fl;
+        if kc == 53 { w.hide(); }
+    });
+
+    w.setContentObject(v.native_object());
+    ac.win = w;
+    ac.view = v;
+    return ac;
+}

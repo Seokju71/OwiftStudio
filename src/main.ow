@@ -1,0 +1,227 @@
+// src/main.ow — Owift Studio Native entry point (100% PURE OWIFT: 0 @objc, 0 .h!)
+import cocoa_ui.app as ui
+import cocoa_ui.menu as menu
+import cocoa_ui.dialog as dlg
+import model as mdl
+import midi_io as mio
+import view_workspace as ws_ui
+import view_key_editor as ke_ui
+import view_mixer as mx_ui
+import view_audio_setup as as_ui
+
+class StudioApp* : NSObject {
+    var model*: mdl.StudioModel?;
+    var midi*: mio.MidiIO?;
+    var mainTimer: ui.Timer?;
+    var workspace*: ws_ui.WorkspaceController?;
+    var keyEditor*: ke_ui.KeyEditorController?;
+    var mixer*: mx_ui.MixerController?;
+    var audioSetup*: as_ui.AudioSetupController?;
+    var lastTickTime: f64 = 0.0;
+    var metalTickCount: i32 = 0;
+    var textTickCount: i32 = 0;
+
+    fn refresh_metal_only() -> void {
+        if let ws = self.workspace { ws.draw_metal_now(); }
+        if let ke = self.keyEditor { ke.draw_metal_now(); }
+        if let mx = self.mixer { mx.draw_metal_now(); }
+    }
+
+    fn refresh_all() -> void {
+        if let ws = self.workspace { ws.refresh(); }
+        if let ke = self.keyEditor { ke.refresh(); }
+        if let mx = self.mixer { mx.refresh(); }
+    }
+
+    fn toggle_play*() -> void {
+        guard let m = self.model else { return; }
+        m.isPlaying = !m.isPlaying;
+        if m.isPlaying {
+            self.textTickCount = 0;
+            m.seek_playhead(m.playheadBeat);
+            m.notify_mix_changed();
+        } else {
+            m.stop_all_notes();
+            m.notify_mix_changed();
+        }
+    }
+
+    fn tick_master*() -> void {
+        guard let m = self.model else { return; }
+        var gotMidi = false;
+        if let mi = self.midi {
+            gotMidi = mi.poll_into(m) > 0;
+        }
+        if m.isPlaying {
+            let _ = m.poll_audio_clock();
+            self.textTickCount = self.textTickCount + 1;
+            if self.textTickCount >= 6 {
+                self.textTickCount = 0;
+                self.refresh_all();
+            } else {
+                self.refresh_metal_only();
+            }
+        } else {
+            let moving = m.decay_meters();
+            if gotMidi || moving {
+                self.textTickCount = self.textTickCount + 1;
+                if self.textTickCount >= 6 {
+                    self.textTickCount = 0;
+                    self.refresh_all();
+                } else {
+                    self.refresh_metal_only();
+                }
+            }
+        }
+    }
+
+    fn rewind*() -> void {
+        guard let m = self.model else { return; }
+        if m.isPlaying { self.toggle_play(); }
+        m.seek_playhead(m.loopStartBeat);
+        m.notify_mix_changed();
+    }
+
+    fn handle_global_key(kc: i32, flags: ui64) -> void {
+        let _ = flags;
+        if kc == 49 { self.toggle_play(); }
+        else if kc == 82 { self.rewind(); }
+        else if kc == 36 || kc == 76 { self.toggle_key_editor(); }
+        else if kc == 53 {
+            if let ke = self.keyEditor {
+                if let w = ke.win {
+                    if w.isVisible() && w.isKeyWindow() { w.hide(); }
+                }
+            }
+        }
+    }
+
+    fn open_key_editor*() -> void {
+        if self.keyEditor == nil {
+            guard let m = self.model else { return; }
+            let ke = ke_ui.make_key_editor(m);
+            ke.onKeyDown = (kc: i32, fl: ui64) -> void { self.handle_global_key(kc, fl); };
+            self.keyEditor = ke;
+        }
+        if let ke = self.keyEditor { ke.open(); }
+    }
+
+    fn toggle_key_editor*() -> void {
+        if self.keyEditor == nil {
+            self.open_key_editor();
+        } else if let ke = self.keyEditor {
+            ke.toggle();
+        }
+    }
+
+    fn toggle_mixer*() -> void {
+        if self.mixer == nil {
+            guard let m = self.model else { return; }
+            let mc = mx_ui.make_mixer(m);
+            mc.onKeyDown = (kc: i32, fl: ui64) -> void { self.handle_global_key(kc, fl); };
+            self.mixer = mc;
+        }
+        if let mc = self.mixer { mc.open_or_toggle(); }
+    }
+
+    fn toggle_audio_setup*() -> void {
+        if self.audioSetup == nil {
+            guard let m = self.model else { return; }
+            self.audioSetup = as_ui.make_audio_setup(m);
+        }
+        if let ac = self.audioSetup { ac.open_or_toggle(); }
+    }
+
+    fn open_song*() -> void {
+        guard let m = self.model else { return; }
+        let (pathOpt, err) = dlg.open_file("Open Song (.owsong)");
+        if err == nil {
+            if let p = pathOpt { let _ = m.load_song_from_path(p); }
+        }
+    }
+
+    fn save_song*() -> void {
+        guard let m = self.model else { return; }
+        let (pathOpt, err) = dlg.save_file("Save Song (.owsong)", "${m.songTitle}.owsong");
+        if err == nil {
+            if let p = pathOpt { let _ = m.save_song_to_path(p); }
+        }
+    }
+
+    fn open_bank*() -> void {
+        guard let m = self.model else { return; }
+        let (pathOpt, err) = dlg.open_file("Load Instrument Bank (.owbnk)");
+        if err == nil {
+            if let p = pathOpt { let _ = m.load_bank_from_path(p); }
+        }
+    }
+
+    fn install_menus*() -> void {
+        let bar = menu.create_menu_bar();
+        let appMenu = bar.add_menu("Owift Studio");
+        appMenu.add_item("Audio Setup...", ",", menu.MOD_CMD, () -> void { self.toggle_audio_setup(); });
+        appMenu.add_separator();
+        appMenu.add_quit("Quit Owift Studio");
+
+        let fileMenu = bar.add_menu("File");
+        fileMenu.add_item("Open Song (.owsong)...", "o", menu.MOD_CMD, () -> void { self.open_song(); });
+        fileMenu.add_item("Save Song (.owsong)...", "s", menu.MOD_CMD, () -> void { self.save_song(); });
+        fileMenu.add_separator();
+        fileMenu.add_item("Load Instrument Bank (.owbnk)...", "o", menu.MOD_CMD bitor menu.MOD_SHIFT, () -> void { self.open_bank(); });
+
+        let editMenu = bar.add_menu("Edit");
+        editMenu.add_item("Undo", "z", menu.MOD_CMD, () -> void { if let m = self.model { m.undo(); } });
+        editMenu.add_item("Redo", "z", menu.MOD_CMD bitor menu.MOD_SHIFT, () -> void { if let m = self.model { m.redo(); } });
+
+        let viewMenu = bar.add_menu("View");
+        viewMenu.add_item("Play / Stop", " ", menu.MOD_NONE, () -> void { self.toggle_play(); });
+        viewMenu.add_item("Rewind to Start", "", menu.MOD_NONE, () -> void { self.rewind(); });
+        viewMenu.add_separator();
+        viewMenu.add_item("Toggle Key Editor Window", "e", menu.MOD_CMD, () -> void { self.toggle_key_editor(); });
+        viewMenu.add_item("Toggle MixConsole Window", "m", menu.MOD_CMD, () -> void { self.toggle_mixer(); });
+        viewMenu.add_separator();
+        viewMenu.add_item("Toggle Left Zone (Channel / Inspector)", "1", menu.MOD_CMD, () -> void { if let ws = self.workspace { ws.toggle_left(); } });
+        viewMenu.add_item("Toggle Lower Zone (Audio Pipeline)", "2", menu.MOD_CMD, () -> void { if let ws = self.workspace { ws.toggle_lower(); } });
+        viewMenu.add_item("Toggle Right Zone (VSTi Rack)", "3", menu.MOD_CMD, () -> void { if let ws = self.workspace { ws.toggle_right(); } });
+        viewMenu.add_separator();
+        viewMenu.add_item("Toggle Full Screen", "f", menu.MOD_CMD bitor menu.MOD_CONTROL, () -> void {
+            if let ws = self.workspace {
+                if let w = ws.win { w.toggleFullScreen(); }
+            }
+        });
+        let audioMenu = bar.add_menu("Audio");
+        audioMenu.add_item("Audio Setup (Device / Sample Rate / Bit Depth)...", ",", menu.MOD_CMD, () -> void { self.toggle_audio_setup(); });
+        bar.install();
+    }
+}
+
+fn main() -> void {
+    let m = mdl.StudioModel();
+    m.setup();
+
+    let mi = mio.MidiIO();
+    let _ = mi.open_input();
+
+    let app = StudioApp();
+    app.model = m;
+    app.midi = mi;
+
+    let ws = ws_ui.make_workspace(m);
+    ws.onOpenKeyEditor = () -> void { app.open_key_editor(); };
+    ws.onTogglePlay = () -> void { app.toggle_play(); };
+    ws.onKeyDown = (kc: i32, fl: ui64) -> void { app.handle_global_key(kc, fl); };
+    app.workspace = ws;
+
+    m.onChange = () -> void { app.refresh_all(); };
+    app.install_menus();
+
+    app.mainTimer = ui.every(16, () -> void {
+        app.tick_master();
+    });
+
+    guard let mainWin = ws.win else { return; }
+    ui.run(mainWin);
+    if let mt = app.mainTimer { mt.stop(); }
+    mi.close_all();
+    m.shutdown();
+}

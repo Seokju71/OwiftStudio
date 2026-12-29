@@ -1,0 +1,226 @@
+// src/song_io.ow — Pure Owift song data types & .owsong JSON I/O (0 @objc, 0 .h)
+import std.json as json
+
+extern "C" fn fmaxf(a: f32, b: f32) -> f32;
+extern "C" fn fminf(a: f32, b: f32) -> f32;
+extern "C" fn ceilf(x: f32) -> f32;
+
+class MidiNote* : NSObject {
+    var startBeat*: f32 = 0.0 as f32;
+    var lenBeat*: f32 = 0.5 as f32;
+    var pitch*: i32 = 60;
+    var velocity*: i32 = 100;
+    var muted*: bool = false;
+    var active*: bool = false;
+}
+
+fn make_note*(start: f32, len: f32, pitch: i32, vel: i32) -> MidiNote {
+    let n = MidiNote();
+    n.startBeat = start;
+    n.lenBeat = len;
+    n.pitch = pitch;
+    n.velocity = vel;
+    return n;
+}
+
+class Clip* : NSObject {
+    var trackIdx*: i32 = 0;
+    var name*: String = "Clip";
+    var startBar*: f32 = 0.0 as f32;
+    var lenBars*: f32 = 4.0 as f32;
+    var transpose*: i32 = 0;
+    var muted*: bool = false;
+    var activeCount*: i32 = 0;
+    var notes*: [MidiNote] = [];
+}
+
+class Track* : NSObject {
+    var name*: String = "Track";
+    var engine*: String = "chip";
+    var instrument*: String = "lead";
+    var channel*: i32 = 0;
+    var colorIdx*: i32 = 0;
+    var volume*: f32 = 0.50 as f32; // -6 dB default track gain
+    var pan*: f32 = 0.0 as f32;
+    var mute*: bool = false;
+    var solo*: bool = false;
+    var meterL*: f32 = 0.0 as f32;
+    var meterR*: f32 = 0.0 as f32;
+    var peakHoldL*: f32 = 0.0 as f32;
+    var peakHoldR*: f32 = 0.0 as f32;
+    var holdTicksL*: i32 = 0;
+    var holdTicksR*: i32 = 0;
+}
+
+class SongData* : NSObject {
+    var title*: String = "Owift Song";
+    var bpm*: f32 = 120.0 as f32;
+    var ppq*: i32 = 480;
+    var loopStartBeat*: f64 = 0.0;
+    var loopEndBeat*: f64 = 16.0;
+    var tracks*: [Track] = [];
+    var clips*: [Clip] = [];
+}
+
+fn jstr*(obj: json.JsonValue, key: String, defVal: String) -> String {
+    if let v = obj.get(key) {
+        if let s = v.asString() { return s; }
+    }
+    return defVal;
+}
+
+fn jf32*(obj: json.JsonValue, key: String, defVal: f32) -> f32 {
+    if let v = obj.get(key) {
+        if let d = v.asFloat() { return d as f32; }
+    }
+    return defVal;
+}
+
+fn ji32*(obj: json.JsonValue, key: String, defVal: i32) -> i32 {
+    if let v = obj.get(key) {
+        if let n = v.asInt() { return n as i32; }
+    }
+    return defVal;
+}
+
+fn jbool*(obj: json.JsonValue, key: String, defVal: bool) -> bool {
+    if let v = obj.get(key) {
+        if let b = v.asBool() { return b; }
+    }
+    return defVal;
+}
+
+fn load_song*(path: String) -> SongData? {
+    let (contentOpt, err) = readFile(path);
+    if err != nil { return nil; }
+    guard let text = contentOpt else { return nil; }
+    guard let root = json.parse(text) else { return nil; }
+    if !root.isObject() { return nil; }
+    guard let trVal = root.get("tracks") else { return nil; }
+    if !trVal.isArray() || trVal.len() == 0 { return nil; }
+
+    let song = SongData();
+    song.title = jstr(root, "title", "Owift Song");
+    song.bpm = jf32(root, "bpm", 120.0 as f32);
+    var ppqVal = ji32(root, "ppq", 480);
+    if ppqVal < 24 { ppqVal = 24; }
+    song.ppq = ppqVal;
+
+    let lStart = (jf32(root, "loopStart", 0.0 as f32) as f64) / (song.ppq as f64);
+    var lEnd = (jf32(root, "loopEnd", (song.ppq * 16) as f32) as f64) / (song.ppq as f64);
+    if lEnd <= lStart + 0.5 { lEnd = lStart + 16.0; }
+    song.loopStartBeat = lStart;
+    song.loopEndBeat = lEnd;
+
+    let trCount = trVal.len();
+    var i: i64 = 0;
+    while i < trCount && i < 16 {
+        if let td = trVal.at(i) {
+            let t = Track();
+            t.name = jstr(td, "name", "Track ${i + 1}");
+            t.engine = jstr(td, "engine", "chip");
+            var defInst = "lead";
+            if t.engine == "fm" { defInst = "fm_epiano"; }
+            t.instrument = jstr(td, "instrument", defInst);
+            t.channel = ji32(td, "channel", i as i32);
+            t.colorIdx = i as i32;
+            t.volume = jf32(td, "volume", 0.50 as f32);
+            t.pan = jf32(td, "pan", 0.0 as f32);
+            t.mute = jbool(td, "mute", false);
+            t.solo = jbool(td, "solo", false);
+            song.tracks.append(t);
+
+            if let nArr = td.get("notes") {
+                if nArr.isArray() && nArr.len() > 0 {
+                    let c = Clip();
+                    c.trackIdx = i as i32;
+                    c.name = t.name;
+                    c.startBar = 0.0 as f32;
+                    var maxBeat: f32 = 4.0 as f32;
+                    let nCount = nArr.len();
+                    var j: i64 = 0;
+                    while j < nCount {
+                        if let nd = nArr.at(j) {
+                            let sb = jf32(nd, "tick", 0.0 as f32) / (song.ppq as f32);
+                            let lb = fmaxf(0.125 as f32, jf32(nd, "duration", 120.0 as f32) / (song.ppq as f32));
+                            let pitch = ji32(nd, "note", 60);
+                            let vRaw = jf32(nd, "velocity", 0.8 as f32);
+                            var vNorm = vRaw;
+                            if vRaw > (1.0 as f32) { vNorm = vRaw / (127.0 as f32); }
+                            let vel = fmaxf(1.0 as f32, fminf(127.0 as f32, vNorm * (127.0 as f32))) as i32;
+                            c.notes.append(make_note(sb, lb, pitch, vel));
+                            if sb + lb > maxBeat { maxBeat = sb + lb; }
+                        }
+                        j = j + 1;
+                    }
+                    c.lenBars = fmaxf(1.0 as f32, ceilf(maxBeat / (4.0 as f32)));
+                    song.clips.append(c);
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return song;
+}
+
+fn save_song*(path: String, title: String, bpm: f32, ppq: i32,
+              loopStartBeat: f64, loopEndBeat: f64,
+              tracks: [Track], clips: [Clip]) -> bool {
+    let root = json.emptyObject();
+    json.set(root, "format", json.fromString("owsong"));
+    json.set(root, "version", json.fromInt(1));
+    json.set(root, "title", json.fromString(title));
+    json.set(root, "bpm", json.fromFloat(bpm as f64));
+    json.set(root, "ppq", json.fromInt(ppq as i64));
+    json.set(root, "loopStart", json.fromInt((loopStartBeat * (ppq as f64) + 0.5) as i64));
+    json.set(root, "loopEnd", json.fromInt((loopEndBeat * (ppq as f64) + 0.5) as i64));
+
+    let trArr = json.emptyArray();
+    var i: i64 = 0;
+    while i < (tracks.count as i64) {
+        let t = tracks[i as usize];
+        let nArr = json.emptyArray();
+        var ci: i64 = 0;
+        while ci < (clips.count as i64) {
+            let c = clips[ci as usize];
+            if (c.trackIdx as i64) == i && !c.muted {
+                var ni: i64 = 0;
+                while ni < (c.notes.count as i64) {
+                    let n = c.notes[ni as usize];
+                    if !n.muted {
+                        let tick = (((c.startBar * (4.0 as f32) + n.startBeat) as f64) * (ppq as f64) + 0.5) as i64;
+                        var dur = ((n.lenBeat as f64) * (ppq as f64) + 0.5) as i64;
+                        if dur < 1 { dur = 1; }
+                        var pitch = n.pitch + c.transpose;
+                        if pitch < 0 { pitch = 0; }
+                        if pitch > 127 { pitch = 127; }
+                        let nd = json.emptyObject();
+                        json.set(nd, "tick", json.fromInt(tick));
+                        json.set(nd, "note", json.fromInt(pitch as i64));
+                        json.set(nd, "duration", json.fromInt(dur));
+                        json.set(nd, "velocity", json.fromFloat((n.velocity as f64) / 127.0));
+                        json.push(nArr, nd);
+                    }
+                    ni = ni + 1;
+                }
+            }
+            ci = ci + 1;
+        }
+        let td = json.emptyObject();
+        json.set(td, "name", json.fromString(t.name));
+        json.set(td, "engine", json.fromString(t.engine));
+        json.set(td, "channel", json.fromInt(t.channel as i64));
+        json.set(td, "instrument", json.fromString(t.instrument));
+        json.set(td, "volume", json.fromFloat(t.volume as f64));
+        json.set(td, "pan", json.fromFloat(t.pan as f64));
+        json.set(td, "mute", json.fromBool(t.mute));
+        json.set(td, "solo", json.fromBool(t.solo));
+        json.set(td, "notes", nArr);
+        json.push(trArr, td);
+        i = i + 1;
+    }
+    json.set(root, "tracks", trArr);
+    guard let text = json.stringify(root, true) else { return false; }
+    let (ok, _) = writeFile(path, text);
+    return ok;
+}

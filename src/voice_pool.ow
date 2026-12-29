@@ -1,0 +1,160 @@
+// src/voice_pool.ow — Pure Owift Live MIDI & Audition Voice Pool (slots 48..63 per engine)
+// Slots 0..47 are owned exclusively by the @noarc audio-thread sequencer in owift_synth.engine.
+// Zero thread contention + combined per-track real DSP peak metering across all 64 voices.
+import owift_synth.engine as engine
+
+let LIVE_VOICE_BASE: i32 = 48;
+let LIVE_VOICE_COUNT: i32 = 16;
+
+class VoicePool* : NSObject {
+    var _chipUsed: [bool] = [];
+    var _chipOwner: [i32] = [];
+    var _chipNote: [i32] = [];
+    var _chipAge: [i64] = [];
+
+    var _fmUsed: [bool] = [];
+    var _fmOwner: [i32] = [];
+    var _fmNote: [i32] = [];
+    var _fmAge: [i64] = [];
+
+    var _tick: i64 = 0;
+
+    fn reset_state*() -> void {
+        self._chipUsed = [];
+        self._chipOwner = [];
+        self._chipNote = [];
+        self._chipAge = [];
+        self._fmUsed = [];
+        self._fmOwner = [];
+        self._fmNote = [];
+        self._fmAge = [];
+        var i: i32 = 0;
+        while i < LIVE_VOICE_COUNT {
+            self._chipUsed.append(false);
+            self._chipOwner.append(-1);
+            self._chipNote.append(-1);
+            self._chipAge.append(0);
+            self._fmUsed.append(false);
+            self._fmOwner.append(-1);
+            self._fmNote.append(-1);
+            self._fmAge.append(0);
+            i = i + 1;
+        }
+        self._tick = 0;
+    }
+
+    fn _ensure_init() -> void {
+        if (self._chipUsed.count as i32) != LIVE_VOICE_COUNT {
+            self.reset_state();
+        }
+    }
+
+    fn note_on*(isFm: bool, owner: i32, pitch: i32, vel01: f32, pan: f32, inst: String) -> i32 {
+        self._ensure_init();
+        self._tick = self._tick + 1;
+
+        var slot: i32 = -1;
+        var oldestSlot: i32 = 0;
+        var oldestAge: i64 = self._tick + 1;
+
+        var i: i32 = 0;
+        while i < LIVE_VOICE_COUNT {
+            let idx = i as usize;
+            var used = false;
+            var own: i32 = -1;
+            var nt: i32 = -1;
+            var age: i64 = 0;
+            if isFm {
+                used = self._fmUsed[idx];
+                own = self._fmOwner[idx];
+                nt = self._fmNote[idx];
+                age = self._fmAge[idx];
+            } else {
+                used = self._chipUsed[idx];
+                own = self._chipOwner[idx];
+                nt = self._chipNote[idx];
+                age = self._chipAge[idx];
+            }
+            if used && own == owner && nt == pitch {
+                slot = i;
+                break;
+            }
+            if !used && slot < 0 {
+                slot = i;
+            }
+            if age < oldestAge {
+                oldestAge = age;
+                oldestSlot = i;
+            }
+            i = i + 1;
+        }
+
+        if slot < 0 { slot = oldestSlot; }
+        let sIdx = slot as usize;
+        if isFm {
+            self._fmUsed[sIdx] = true;
+            self._fmOwner[sIdx] = owner;
+            self._fmNote[sIdx] = pitch;
+            self._fmAge[sIdx] = self._tick;
+        } else {
+            self._chipUsed[sIdx] = true;
+            self._chipOwner[sIdx] = owner;
+            self._chipNote[sIdx] = pitch;
+            self._chipAge[sIdx] = self._tick;
+        }
+        let hwCh = LIVE_VOICE_BASE + slot;
+        engine.note_on(isFm, hwCh, pitch, vel01, pan, inst);
+        return hwCh;
+    }
+
+    fn note_off*(isFm: bool, owner: i32, pitch: i32) -> void {
+        self._ensure_init();
+        var isFmInt: i32 = 0;
+        if isFm { isFmInt = 1; }
+        var i: i32 = 0;
+        while i < LIVE_VOICE_COUNT {
+            let idx = i as usize;
+            let hwCh = LIVE_VOICE_BASE + i;
+            if isFm {
+                if self._fmUsed[idx] && self._fmOwner[idx] == owner && self._fmNote[idx] == pitch {
+                    self._fmUsed[idx] = false;
+                    self._fmNote[idx] = -1;
+                    engine.note_off(isFmInt, hwCh);
+                }
+            } else {
+                if self._chipUsed[idx] && self._chipOwner[idx] == owner && self._chipNote[idx] == pitch {
+                    self._chipUsed[idx] = false;
+                    self._chipNote[idx] = -1;
+                    engine.note_off(isFmInt, hwCh);
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    // Sums real DSP peaks from both audio-thread sequencer voices (0..47) and live voices (48..63)
+    fn track_peaks*(isFm: bool, trackIdx: i32, includeLiveMidi: bool) -> (f32, f32) {
+        self._ensure_init();
+        let (seqL, seqR) = engine.seq_get_track_peaks(isFm, trackIdx);
+        var sumL: f32 = seqL;
+        var sumR: f32 = seqR;
+        var i: i32 = 0;
+        while i < LIVE_VOICE_COUNT {
+            let idx = i as usize;
+            var own: i32 = -1;
+            if isFm { own = self._fmOwner[idx]; } else { own = self._chipOwner[idx]; }
+            if own == trackIdx || (includeLiveMidi && own == -100) {
+                let (vL, vR) = engine.get_voice_peaks(isFm, LIVE_VOICE_BASE + i);
+                sumL = sumL + vL;
+                sumR = sumR + vR;
+            }
+            i = i + 1;
+        }
+        return (sumL, sumR);
+    }
+
+    fn all_off*() -> void {
+        self.reset_state();
+        engine.all_notes_off();
+    }
+}

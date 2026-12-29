@@ -1,0 +1,728 @@
+// src/model.ow — Pure Owift Studio Model (0 @objc, 0 .h)
+// Uses owift_synth.engine, cocoa_ui.app, std.json directly.
+import std.json as json
+import cocoa_ui.app as ui
+import song_io as song
+import voice_pool as vp
+import owift_synth.engine as engine
+
+extern "C" fn fmaxf(a: f32, b: f32) -> f32;
+extern "C" fn fminf(a: f32, b: f32) -> f32;
+
+class StudioModel* : NSObject {
+    var tracks*: [song.Track] = [];
+    var clips*: [song.Clip] = [];
+    var songTitle*: String = "Untitled";
+    var statusText*: String = "Ready";
+    var ppq*: i32 = 480;
+    var selectedTrack*: i32 = 0;
+    var selectedClip*: i32 = 0;
+    var selectedNote*: i32 = 0;
+    var playheadBeat*: f64 = 0.0;
+    var prevBeat*: f64 = -0.001;
+    var loopStartBeat*: f64 = 0.0;
+    var loopEndBeat*: f64 = 16.0;
+    var isPlaying*: bool = false;
+    var isLooping*: bool = true;
+    var audioReady*: bool = false;
+    var audioDeviceName*: String = "System Default";
+    var audioSampleRate*: i32 = 44100;
+    var audioBitDepth*: i32 = 32;
+    var audioBufferFrames*: i32 = 256;
+    var bpm*: f32 = 120.0 as f32;
+    var masterVol*: f32 = 1.0 as f32;
+    var masterPan*: f32 = 0.0 as f32;
+    var echoWet*: f32 = 0.16 as f32;
+    var lpfCut*: f32 = 0.35 as f32;
+    var outMeterL*: f32 = 0.0 as f32;
+    var outMeterR*: f32 = 0.0 as f32;
+    var outPeakHoldL*: f32 = 0.0 as f32;
+    var outPeakHoldR*: f32 = 0.0 as f32;
+    var _outHoldTicksL: i32 = 0;
+    var _outHoldTicksR: i32 = 0;
+    var masterMeterL*: f32 = 0.0 as f32;
+    var masterMeterR*: f32 = 0.0 as f32;
+    var masterPeakHoldL*: f32 = 0.0 as f32;
+    var masterPeakHoldR*: f32 = 0.0 as f32;
+
+    var voices*: vp.VoicePool = vp.VoicePool();
+    var _undoStack: [String] = [];
+    var _redoStack: [String] = [];
+    var _auditionIsFm: bool = false;
+    var _auditionTrack: i32 = -1;
+    var _auditionPitch: i32 = -1;
+    var _auditionStartTime: f64 = 0.0;
+    var _auditionHeld: bool = false;
+    var _auditionSeq: i32 = 0;
+
+    var onChange*: (() -> void)?;
+
+    fn setup*() -> void {
+        self.audioReady = engine.init();
+        if self.audioReady {
+            engine.set_master(self.masterVol);
+            self.statusText = "Audio: owift_synth ready (44.1kHz)";
+        } else {
+            self.statusText = "Audio: unavailable (UI only)";
+        }
+        self.try_load_default_demo();
+    }
+
+    fn shutdown*() -> void {
+        self.stop_all_notes();
+        engine.shutdown();
+    }
+
+    fn apply_audio_settings*(deviceId: i32, deviceName: String, sampleRate: i32, bitDepth: i32, bufferFrames: i32) -> bool {
+        let ok = engine.reconfigure(deviceId, sampleRate as f32, bufferFrames, bitDepth);
+        self.audioReady = ok;
+        if ok {
+            self.audioDeviceName = deviceName;
+            self.audioSampleRate = sampleRate;
+            self.audioBitDepth = bitDepth;
+            self.audioBufferFrames = bufferFrames;
+            engine.set_master(self.masterVol);
+            engine.set_echo(self.echoWet, self.lpfCut);
+            self.sync_audio_seq();
+            self.statusText = "Audio: ${sampleRate}Hz · ${bitDepth}b · ${bufferFrames}smp";
+        } else {
+            self.statusText = "Audio: failed (${deviceName})";
+        }
+        if let cb = self.onChange { cb(); }
+        return ok;
+    }
+
+    fn notify_changed*() -> void {
+        self.sync_audio_seq();
+        if let cb = self.onChange {
+            cb();
+        }
+    }
+
+    // Fast path for Mute / Solo / Volume / Pan / Transport changes:
+    // Updates real-time audio-thread mixer state WITHOUT swapping/resetting playing notes!
+    fn notify_mix_changed*() -> void {
+        self.sync_mix_state();
+        if let cb = self.onChange {
+            cb();
+        }
+    }
+
+    fn sync_mix_state*() -> void {
+        if !self.audioReady { return; }
+        var anySolo: bool = false;
+        var ti: i64 = 0;
+        while ti < (self.tracks.count as i64) {
+            let t = self.tracks[ti as usize];
+            if t.solo { anySolo = true; }
+            ti = ti + 1;
+        }
+        var i: i64 = 0;
+        while i < (self.tracks.count as i64) && i < 16 {
+            let t = self.tracks[i as usize];
+            var audible = !t.mute;
+            if anySolo { audible = t.solo; }
+            engine.seq_set_track_mix(i as i32, audible, t.volume);
+            i = i + 1;
+        }
+        engine.seq_set_transport(self.isPlaying, self.isLooping, self.bpm, self.loopStartBeat, self.loopEndBeat);
+    }
+
+    fn seek_playhead*(beat: f64) -> void {
+        var b = beat;
+        if b < 0.0 { b = 0.0; }
+        self.playheadBeat = b;
+        self.prevBeat = b - 0.0001;
+        if self.audioReady {
+            engine.seq_seek(b);
+        }
+    }
+
+    fn sync_audio_seq*() -> void {
+        if !self.audioReady { return; }
+        self.sync_mix_state();
+
+        engine.seq_begin();
+        var ci: i64 = 0;
+        while ci < (self.clips.count as i64) {
+            let c = self.clips[ci as usize];
+            if !c.muted && c.trackIdx >= 0 && (c.trackIdx as i64) < (self.tracks.count as i64) {
+                let t = self.tracks[c.trackIdx as usize];
+                var isFm = false;
+                if t.engine == "fm" { isFm = true; }
+                let clipStart = (c.startBar as f64) * 4.0;
+                var ni: i64 = 0;
+                while ni < (c.notes.count as i64) {
+                    let n = c.notes[ni as usize];
+                    if !n.muted {
+                        let ns = clipStart + (n.startBeat as f64);
+                        let ne = ns + (n.lenBeat as f64);
+                        // Store pure note velocity (0..1); real-time trackVol is applied in engine!
+                        let v01 = (n.velocity as f32) / (127.0 as f32);
+                        engine.seq_add_event(ns, ne, n.pitch + c.transpose, c.trackIdx, isFm, v01, t.pan, t.instrument);
+                    }
+                    ni = ni + 1;
+                }
+            }
+            ci = ci + 1;
+        }
+        engine.seq_commit();
+    }
+
+    fn poll_audio_clock*() -> bool {
+        if self.audioReady && self.isPlaying {
+            self.playheadBeat = engine.seq_get_playhead();
+        }
+        return self.decay_meters();
+    }
+
+    fn current_clip*() -> song.Clip? {
+        if self.selectedClip >= 0 && (self.selectedClip as i64) < (self.clips.count as i64) {
+            return self.clips[self.selectedClip as usize];
+        }
+        return nil;
+    }
+
+    fn current_note*() -> song.MidiNote? {
+        guard let c = self.current_clip() else { return nil; }
+        if self.selectedNote >= 0 && (self.selectedNote as i64) < (c.notes.count as i64) {
+            return c.notes[self.selectedNote as usize];
+        }
+        return nil;
+    }
+
+    fn seed_fallback_song*() -> void {
+        self.tracks = [];
+        self.clips = [];
+        self.songTitle = "Demo Sketch";
+        self.bpm = 120.0 as f32;
+        self.ppq = 480;
+        self.loopStartBeat = 0.0;
+        self.loopEndBeat = 16.0;
+
+        let names = ["Lead (Chip)", "Bass (FM)", "Keys (FM)", "Kick (Chip)"];
+        let engs = ["chip", "fm", "fm", "chip"];
+        let insts = ["lead", "fm_bass", "fm_epiano", "kick"];
+        let vols: [f32] = [0.50 as f32, 0.50 as f32, 0.50 as f32, 0.50 as f32];
+        let pans: [f32] = [-0.2 as f32, 0.0 as f32, 0.25 as f32, 0.0 as f32];
+        var i: i32 = 0;
+        while i < 4 {
+            let t = song.Track();
+            let idx = i as usize;
+            t.name = names[idx];
+            t.engine = engs[idx];
+            t.instrument = insts[idx];
+            t.channel = i;
+            t.colorIdx = i;
+            t.volume = vols[idx];
+            t.pan = pans[idx];
+            self.tracks.append(t);
+            i = i + 1;
+        }
+        let c = song.Clip();
+        c.trackIdx = 0;
+        c.name = "Lead Intro";
+        c.startBar = 0.0 as f32;
+        c.lenBars = 4.0 as f32;
+        c.notes.append(song.make_note(0.0 as f32, 0.5 as f32, 72, 108));
+        c.notes.append(song.make_note(0.5 as f32, 0.5 as f32, 76, 102));
+        c.notes.append(song.make_note(1.0 as f32, 1.0 as f32, 79, 114));
+        self.clips.append(c);
+        self.selectedTrack = 0;
+        self.selectedClip = 0;
+        self.selectedNote = 0;
+    }
+
+    fn try_load_default_demo*() -> void {
+        var candidates: [String] = [
+            "assets/demo.owsong",
+            "../assets/demo.owsong",
+            "../../assets/demo.owsong"
+        ];
+        if let exePath = NSBundle.mainBundle.executablePath {
+            if let exeDir = exePath.stringByDeletingLastPathComponent {
+                candidates.append("${exeDir}/../assets/demo.owsong");
+                candidates.append("${exeDir}/../../assets/demo.owsong");
+                candidates.append("${exeDir}/assets/demo.owsong");
+            }
+        }
+        var i: i64 = 0;
+        while i < (candidates.count as i64) {
+            let p = candidates[i as usize];
+            if self.load_song_from_path(p) {
+                self.statusText = "Loaded: demo.owsong";
+                return;
+            }
+            i = i + 1;
+        }
+        self.seed_fallback_song();
+    }
+
+    fn load_song_from_path*(path: String) -> bool {
+        guard let loaded = song.load_song(path) else { return false; }
+        self.stop_all_notes();
+        self.tracks = loaded.tracks;
+        self.clips = loaded.clips;
+        self.songTitle = loaded.title;
+        self.bpm = loaded.bpm;
+        self.ppq = loaded.ppq;
+        self.loopStartBeat = loaded.loopStartBeat;
+        self.loopEndBeat = loaded.loopEndBeat;
+        self.selectedTrack = 0;
+        if (self.clips.count as i64) > 0 {
+            self.selectedClip = 0;
+            let firstClip = self.clips[0];
+            if (firstClip.notes.count as i64) > 0 { self.selectedNote = 0; } else { self.selectedNote = -1; }
+        } else {
+            self.selectedClip = -1;
+            self.selectedNote = -1;
+        }
+        self.playheadBeat = self.loopStartBeat;
+        self.prevBeat = self.loopStartBeat - 0.001;
+        if self.audioReady { engine.seq_seek(self.loopStartBeat); }
+        self.statusText = "Opened: ${self.songTitle} (${self.bpm as i32} BPM, ${self.tracks.count} tracks)";
+        self.notify_changed();
+        return true;
+    }
+
+    fn save_song_to_path*(path: String) -> bool {
+        let ok = song.save_song(path, self.songTitle, self.bpm, self.ppq,
+                                self.loopStartBeat, self.loopEndBeat,
+                                self.tracks, self.clips);
+        if ok {
+            self.statusText = "Saved: ${path}";
+            self.notify_changed();
+        }
+        return ok;
+    }
+
+    fn load_bank_from_path*(path: String) -> bool {
+        let ok = engine.load_bank(path);
+        if ok {
+            self.statusText = "Bank loaded: ${path}";
+            self.notify_changed();
+        }
+        return ok;
+    }
+
+    fn _capture_snapshot() -> String {
+        let root = json.emptyObject();
+        json.set(root, "bpm", json.fromFloat(self.bpm as f64));
+        json.set(root, "sc", json.fromInt(self.selectedClip as i64));
+        json.set(root, "sn", json.fromInt(self.selectedNote as i64));
+
+        let clipsArr = json.emptyArray();
+        var ci: i64 = 0;
+        while ci < (self.clips.count as i64) {
+            let c = self.clips[ci as usize];
+            let cd = json.emptyObject();
+            json.set(cd, "t", json.fromInt(c.trackIdx as i64));
+            json.set(cd, "n", json.fromString(c.name));
+            json.set(cd, "s", json.fromFloat(c.startBar as f64));
+            json.set(cd, "l", json.fromFloat(c.lenBars as f64));
+            json.set(cd, "tr", json.fromInt(c.transpose as i64));
+            json.set(cd, "m", json.fromBool(c.muted));
+            let nArr = json.emptyArray();
+            var ni: i64 = 0;
+            while ni < (c.notes.count as i64) {
+                let n = c.notes[ni as usize];
+                let nd = json.emptyObject();
+                json.set(nd, "s", json.fromFloat(n.startBeat as f64));
+                json.set(nd, "l", json.fromFloat(n.lenBeat as f64));
+                json.set(nd, "p", json.fromInt(n.pitch as i64));
+                json.set(nd, "v", json.fromInt(n.velocity as i64));
+                json.set(nd, "m", json.fromBool(n.muted));
+                json.push(nArr, nd);
+                ni = ni + 1;
+            }
+            json.set(cd, "notes", nArr);
+            json.push(clipsArr, cd);
+            ci = ci + 1;
+        }
+        json.set(root, "clips", clipsArr);
+
+        let trArr = json.emptyArray();
+        var ti: i64 = 0;
+        while ti < (self.tracks.count as i64) {
+            let t = self.tracks[ti as usize];
+            let td = json.emptyObject();
+            json.set(td, "v", json.fromFloat(t.volume as f64));
+            json.set(td, "p", json.fromFloat(t.pan as f64));
+            json.set(td, "m", json.fromBool(t.mute));
+            json.set(td, "s", json.fromBool(t.solo));
+            json.push(trArr, td);
+            ti = ti + 1;
+        }
+        json.set(root, "tracks", trArr);
+        if let s = json.stringify(root, false) { return s; }
+        return "";
+    }
+
+    fn _apply_snapshot(snapText: String) -> void {
+        guard let root = json.parse(snapText) else { return; }
+        self.stop_all_notes();
+        self.bpm = song.jf32(root, "bpm", 120.0 as f32);
+        if let clipsVal = root.get("clips") {
+            if clipsVal.isArray() {
+                self.clips = [];
+                var ci: i64 = 0;
+                while ci < clipsVal.len() {
+                    if let cd = clipsVal.at(ci) {
+                        let c = song.Clip();
+                        c.trackIdx = song.ji32(cd, "t", 0);
+                        c.name = song.jstr(cd, "n", "Clip");
+                        c.startBar = song.jf32(cd, "s", 0.0 as f32);
+                        c.lenBars = song.jf32(cd, "l", 4.0 as f32);
+                        c.transpose = song.ji32(cd, "tr", 0);
+                        c.muted = song.jbool(cd, "m", false);
+                        if let nArr = cd.get("notes") {
+                            if nArr.isArray() {
+                                var ni: i64 = 0;
+                                while ni < nArr.len() {
+                                    if let nd = nArr.at(ni) {
+                                        let n = song.make_note(
+                                            song.jf32(nd, "s", 0.0 as f32),
+                                            song.jf32(nd, "l", 0.5 as f32),
+                                            song.ji32(nd, "p", 60),
+                                            song.ji32(nd, "v", 100)
+                                        );
+                                        n.muted = song.jbool(nd, "m", false);
+                                        c.notes.append(n);
+                                    }
+                                    ni = ni + 1;
+                                }
+                            }
+                        }
+                        self.clips.append(c);
+                    }
+                    ci = ci + 1;
+                }
+            }
+        }
+        if let trVal = root.get("tracks") {
+            if trVal.isArray() {
+                var ti: i64 = 0;
+                while ti < trVal.len() && ti < (self.tracks.count as i64) {
+                    if let td = trVal.at(ti) {
+                        let t = self.tracks[ti as usize];
+                        t.volume = song.jf32(td, "v", 0.7 as f32);
+                        t.pan = song.jf32(td, "p", 0.0 as f32);
+                        t.mute = song.jbool(td, "m", false);
+                        t.solo = song.jbool(td, "s", false);
+                    }
+                    ti = ti + 1;
+                }
+            }
+        }
+        var sc = song.ji32(root, "sc", -1);
+        let maxClip = (self.clips.count as i32) - 1;
+        if sc > maxClip { sc = maxClip; }
+        self.selectedClip = sc;
+        if let cur = self.current_clip() {
+            var sn = song.ji32(root, "sn", -1);
+            let maxNote = (cur.notes.count as i32) - 1;
+            if sn > maxNote { sn = maxNote; }
+            self.selectedNote = sn;
+        } else {
+            self.selectedNote = -1;
+        }
+        self.notify_changed();
+    }
+
+    fn push_undo*() -> void {
+        self._undoStack.append(self._capture_snapshot());
+        if (self._undoStack.count as i64) > 40 {
+            var trimmed: [String] = [];
+            var i: i64 = 1;
+            while i < (self._undoStack.count as i64) {
+                trimmed.append(self._undoStack[i as usize]);
+                i = i + 1;
+            }
+            self._undoStack = trimmed;
+        }
+        self._redoStack = [];
+    }
+
+    fn undo*() -> void {
+        if (self._undoStack.count as i64) == 0 {
+            self.statusText = "Nothing to undo";
+            self.notify_changed();
+            return;
+        }
+        self._redoStack.append(self._capture_snapshot());
+        let lastIdx = (self._undoStack.count as i64) - 1;
+        let snap = self._undoStack[lastIdx as usize];
+        var kept: [String] = [];
+        var i: i64 = 0;
+        while i < lastIdx {
+            kept.append(self._undoStack[i as usize]);
+            i = i + 1;
+        }
+        self._undoStack = kept;
+        self.statusText = "Undo";
+        self._apply_snapshot(snap);
+    }
+
+    fn redo*() -> void {
+        if (self._redoStack.count as i64) == 0 {
+            self.statusText = "Nothing to redo";
+            self.notify_changed();
+            return;
+        }
+        self._undoStack.append(self._capture_snapshot());
+        let lastIdx = (self._redoStack.count as i64) - 1;
+        let snap = self._redoStack[lastIdx as usize];
+        var kept: [String] = [];
+        var i: i64 = 0;
+        while i < lastIdx {
+            kept.append(self._redoStack[i as usize]);
+            i = i + 1;
+        }
+        self._redoStack = kept;
+        self.statusText = "Redo";
+        self._apply_snapshot(snap);
+    }
+
+    fn stop_audition*() -> void {
+        self._auditionSeq = self._auditionSeq + 1;
+        if self._auditionHeld && self.audioReady {
+            self.voices.note_off(self._auditionIsFm, self._auditionTrack, self._auditionPitch);
+        }
+        self._auditionHeld = false;
+        self._auditionPitch = -1;
+    }
+
+    fn audition_hold_start*(trackIdx: i32, pitch: i32, vel: i32) -> void {
+        if !self.audioReady || trackIdx < 0 || (trackIdx as i64) >= (self.tracks.count as i64) { return; }
+        self.stop_audition();
+        let t = self.tracks[trackIdx as usize];
+        var isFm: bool = false;
+        if t.engine == "fm" { isFm = true; }
+        let v01 = ((vel as f32) / (127.0 as f32)) * t.volume;
+        self._auditionIsFm = isFm;
+        self._auditionTrack = trackIdx;
+        self._auditionPitch = pitch;
+        self._auditionStartTime = ui.now_sec();
+        self._auditionHeld = true;
+        let _ = self.voices.note_on(isFm, trackIdx, pitch, v01, t.pan, t.instrument);
+    }
+
+    fn audition_hold_end*() -> void {
+        if !self._auditionHeld { return; }
+        let elapsed = ui.now_sec() - self._auditionStartTime;
+        let remaining = 0.28 - elapsed;
+        if remaining <= 0.01 {
+            self.stop_audition();
+        } else {
+            let seq = self._auditionSeq;
+            let ms = (remaining * 1000.0) as i64;
+            ui.after(ms, () -> void {
+                if self._auditionSeq == seq && self._auditionHeld {
+                    self.stop_audition();
+                }
+            });
+        }
+    }
+
+    fn audition_note*(trackIdx: i32, pitch: i32, vel: i32) -> void {
+        self.audition_hold_start(trackIdx, pitch, vel);
+        self.audition_hold_end();
+    }
+
+    fn stop_all_notes*() -> void {
+        self.stop_audition();
+        if self.audioReady {
+            engine.seq_set_transport(false, self.isLooping, self.bpm, self.loopStartBeat, self.loopEndBeat);
+            self.voices.all_off();
+        }
+        var ci: i64 = 0;
+        while ci < (self.clips.count as i64) {
+            let c = self.clips[ci as usize];
+            c.activeCount = 0;
+            var ni: i64 = 0;
+            while ni < (c.notes.count as i64) {
+                let n = c.notes[ni as usize];
+                n.active = false;
+                ni = ni + 1;
+            }
+            ci = ci + 1;
+        }
+        var ti: i64 = 0;
+        while ti < (self.tracks.count as i64) {
+            let t = self.tracks[ti as usize];
+            t.meterL = 0.0 as f32;
+            t.meterR = 0.0 as f32;
+            t.peakHoldL = 0.0 as f32;
+            t.peakHoldR = 0.0 as f32;
+            t.holdTicksL = 0;
+            t.holdTicksR = 0;
+            ti = ti + 1;
+        }
+        self.outMeterL = 0.0 as f32;
+        self.outMeterR = 0.0 as f32;
+        self.outPeakHoldL = 0.0 as f32;
+        self.outPeakHoldR = 0.0 as f32;
+        self._outHoldTicksL = 0;
+        self._outHoldTicksR = 0;
+        self.masterMeterL = 0.0 as f32;
+        self.masterMeterR = 0.0 as f32;
+        self.masterPeakHoldL = 0.0 as f32;
+        self.masterPeakHoldR = 0.0 as f32;
+        self.prevBeat = -0.001;
+    }
+
+    fn _step_meter_ballistic(raw: f32, cur: f32) -> f32 {
+        var r = fminf(1.0 as f32, raw);
+        var next = cur * (0.91 as f32); // smooth Logic-style falloff (~20 dB/s)
+        if r > next { next = r; }
+        if next < (0.001 as f32) { next = 0.0 as f32; }
+        return next;
+    }
+
+    fn _step_peak_hold(level: f32, hold: f32, ticks: i32) -> (f32, i32) {
+        if level >= hold && level > (0.001 as f32) {
+            return (level, 42); // hold peak for ~0.68s
+        }
+        if ticks > 0 {
+            return (hold, ticks - 1);
+        }
+        var nh = hold * (0.96 as f32); // gentle top-down drift after hold expires
+        if nh < (0.001 as f32) { nh = 0.0 as f32; }
+        return (nh, 0);
+    }
+
+    fn decay_meters*() -> bool {
+        var moving = false;
+        if self.audioReady {
+            let (realL, realR) = engine.get_peaks();
+            let nl = self._step_meter_ballistic(realL, self.outMeterL);
+            let nr = self._step_meter_ballistic(realR, self.outMeterR);
+            let (hl, tl) = self._step_peak_hold(nl, self.outPeakHoldL, self._outHoldTicksL);
+            let (hr, tr) = self._step_peak_hold(nr, self.outPeakHoldR, self._outHoldTicksR);
+            if nl != self.outMeterL || nr != self.outMeterR || hl != self.outPeakHoldL || hr != self.outPeakHoldR || tl > 0 || tr > 0 {
+                moving = true;
+            }
+            self.outMeterL = nl;
+            self.outMeterR = nr;
+            self.outPeakHoldL = hl;
+            self.outPeakHoldR = hr;
+            self._outHoldTicksL = tl;
+            self._outHoldTicksR = tr;
+            self.masterMeterL = nl;
+            self.masterMeterR = nr;
+            self.masterPeakHoldL = hl;
+            self.masterPeakHoldR = hr;
+        }
+        var ti: i64 = 0;
+        while ti < (self.tracks.count as i64) {
+            let t = self.tracks[ti as usize];
+            var isFm = false;
+            if t.engine == "fm" { isFm = true; }
+            let isSel = (ti as i32) == self.selectedTrack;
+            var rawL: f32 = 0.0 as f32;
+            var rawR: f32 = 0.0 as f32;
+            if self.audioReady {
+                let (vL, vR) = self.voices.track_peaks(isFm, ti as i32, isSel);
+                rawL = vL;
+                rawR = vR;
+            }
+            let nl = self._step_meter_ballistic(rawL, t.meterL);
+            let nr = self._step_meter_ballistic(rawR, t.meterR);
+            let (hl, tl) = self._step_peak_hold(nl, t.peakHoldL, t.holdTicksL);
+            let (hr, tr) = self._step_peak_hold(nr, t.peakHoldR, t.holdTicksR);
+            if nl != t.meterL || nr != t.meterR || hl != t.peakHoldL || hr != t.peakHoldR || tl > 0 || tr > 0 {
+                moving = true;
+            }
+            t.meterL = nl;
+            t.meterR = nr;
+            t.peakHoldL = hl;
+            t.peakHoldR = hr;
+            t.holdTicksL = tl;
+            t.holdTicksR = tr;
+            ti = ti + 1;
+        }
+        return moving;
+    }
+
+    fn step_playback*(dt: f64) -> void {
+        if !self.isPlaying { return; }
+        var prev = self.prevBeat;
+        self.playheadBeat = self.playheadBeat + dt * ((self.bpm as f64) / 60.0);
+        let loopLen = self.loopEndBeat - self.loopStartBeat;
+        if self.isLooping && loopLen > 0.0 && self.playheadBeat >= self.loopEndBeat {
+            if self.audioReady { self.voices.all_off(); }
+            var ci: i64 = 0;
+            while ci < (self.clips.count as i64) {
+                let c = self.clips[ci as usize];
+                c.activeCount = 0;
+                var ni: i64 = 0;
+                while ni < (c.notes.count as i64) {
+                    let n = c.notes[ni as usize];
+                    n.active = false;
+                    ni = ni + 1;
+                }
+                ci = ci + 1;
+            }
+            var wrapped = self.playheadBeat - self.loopEndBeat;
+            while wrapped >= loopLen {
+                wrapped = wrapped - loopLen;
+            }
+            self.playheadBeat = self.loopStartBeat + wrapped;
+            prev = self.loopStartBeat - 0.0001;
+        }
+
+        var anySolo: bool = false;
+        var ti: i64 = 0;
+        while ti < (self.tracks.count as i64) {
+            let t = self.tracks[ti as usize];
+            if t.solo { anySolo = true; }
+            ti = ti + 1;
+        }
+
+        var ci2: i64 = 0;
+        while ci2 < (self.clips.count as i64) {
+            let c = self.clips[ci2 as usize];
+            if !c.muted && c.trackIdx >= 0 && (c.trackIdx as i64) < (self.tracks.count as i64) {
+                let clipStart = (c.startBar as f64) * 4.0;
+                let clipEnd = clipStart + (c.lenBars as f64) * 4.0;
+                let inRange = (self.playheadBeat >= clipStart && prev <= clipEnd) || c.activeCount > 0;
+                if inRange {
+                    let t = self.tracks[c.trackIdx as usize];
+                    var audible = !t.mute;
+                    if anySolo { audible = t.solo; }
+                    var isFm: bool = false;
+                    if t.engine == "fm" { isFm = true; }
+                    var ni: i64 = 0;
+                    while ni < (c.notes.count as i64) {
+                        let n = c.notes[ni as usize];
+                        if !n.muted {
+                            let ns = clipStart + (n.startBeat as f64);
+                            let ne = ns + (n.lenBeat as f64);
+                            let playPitch = n.pitch + c.transpose;
+                            if audible && !n.active && ns > prev && ns <= self.playheadBeat {
+                                n.active = true;
+                                c.activeCount = c.activeCount + 1;
+                                let v01 = ((n.velocity as f32) / (127.0 as f32)) * t.volume;
+                                if self.audioReady {
+                                    let _ = self.voices.note_on(isFm, c.trackIdx, playPitch, v01, t.pan, t.instrument);
+                                }
+                            } else if n.active && self.playheadBeat >= ne {
+                                n.active = false;
+                                if c.activeCount > 0 { c.activeCount = c.activeCount - 1; }
+                                if self.audioReady {
+                                    self.voices.note_off(isFm, c.trackIdx, playPitch);
+                                }
+                            }
+                        }
+                        ni = ni + 1;
+                    }
+                }
+            }
+            ci2 = ci2 + 1;
+        }
+
+        let _ = self.decay_meters();
+        self.prevBeat = self.playheadBeat;
+        self.notify_changed();
+    }
+}

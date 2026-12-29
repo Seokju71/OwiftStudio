@@ -1,0 +1,730 @@
+// src/view_key_editor.ow — Pure Owift independent Key Editor (Piano Roll) window (0 @objc, 0 .h)
+import owift_metal.ui_sdf as mtl
+import cocoa_ui.app as ui
+import model as mdl
+import song_io as song
+import widgets as wg
+
+extern "C" fn fmaxf(a: f32, b: f32) -> f32;
+extern "C" fn fminf(a: f32, b: f32) -> f32;
+extern "C" fn fabsf(x: f32) -> f32;
+extern "C" fn floorf(x: f32) -> f32;
+extern "C" fn ceilf(x: f32) -> f32;
+extern "C" fn fmodf(a: f32, b: f32) -> f32;
+
+let MOD_SHIFT_BIT: ui64 = 131072; // 1 << 17
+
+class KeyEditorController* : NSObject {
+    var win*: ui.AppWindow?;
+    var view*: mtl.SdfView?;
+    var model*: mdl.StudioModel?;
+    var onKeyDown*: ((i32, ui64) -> void)?;
+
+    var _dragMode: i32 = 0; // 0=none 1=move 2=velocity 3=marquee 4=resize 5=pianoKey 6=rulerScrub
+    var _dragStartBeat: f32 = 0.0 as f32;
+    var _gridStepBeat: f32 = 0.25 as f32;
+    var _zoomX: f32 = 1.0 as f32;
+    var _pitchMin: i32 = 48;
+    var _pressedKeyPitch: i32 = -1;
+    var _lastClipIdx: i32 = -999;
+    var _boxStartX: f32 = 0.0 as f32;
+    var _boxStartY: f32 = 0.0 as f32;
+    var _boxEndX: f32 = 0.0 as f32;
+    var _boxEndY: f32 = 0.0 as f32;
+    var _selected: [i32] = [];
+
+    fn _is_selected(idx: i32) -> bool {
+        var i: i64 = 0;
+        while i < (self._selected.count as i64) {
+            if self._selected[i as usize] == idx { return true; }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    fn _select_single(idx: i32) -> void {
+        self._selected = [];
+        if idx >= 0 { self._selected.append(idx); }
+    }
+
+    fn sync_with_selected_clip*() -> void {
+        guard let m = self.model else { return; }
+        if self._lastClipIdx == m.selectedClip { return; }
+        self._lastClipIdx = m.selectedClip;
+        self._selected = [];
+        self._dragMode = 0;
+        self._pressedKeyPitch = -1;
+        if let clip = m.current_clip() {
+            if (clip.notes.count as i64) > 0 {
+                var idx = m.selectedNote;
+                let maxI = (clip.notes.count as i32) - 1;
+                if idx < 0 { idx = 0; }
+                if idx > maxI { idx = maxI; }
+                self._select_single(idx);
+                var minP: i32 = 127;
+                var maxP: i32 = 0;
+                var i: i64 = 0;
+                while i < (clip.notes.count as i64) {
+                    let noteObj = clip.notes[i as usize];
+                    let p = noteObj.pitch;
+                    if p < minP { minP = p; }
+                    if p > maxP { maxP = p; }
+                    i = i + 1;
+                }
+                var mid = ((minP + maxP) / 2) - 18;
+                if mid < 24 { mid = 24; }
+                if mid > 72 { mid = 72; }
+                self._pitchMin = mid;
+            }
+            if let w = self.win {
+                w.setTitle("Key Editor — ${clip.name} (G/H Zoom · Arrows Move · Del Delete)");
+            }
+        } else {
+            if let w = self.win {
+                w.setTitle("Key Editor — No Clip Selected");
+            }
+        }
+    }
+
+    fn force_sync*() -> void {
+        self._lastClipIdx = -999;
+        self.sync_with_selected_clip();
+    }
+
+    fn grid_label() -> String {
+        if self._gridStepBeat >= (0.99 as f32) { return "1/4"; }
+        if self._gridStepBeat >= (0.49 as f32) { return "1/8"; }
+        if self._gridStepBeat >= (0.24 as f32) { return "1/16"; }
+        return "1/32";
+    }
+
+    fn snap_beat(beat: f32) -> f32 {
+        return floorf(beat / self._gridStepBeat) * self._gridStepBeat;
+    }
+
+    fn snap_beat_round(beat: f32) -> f32 {
+        return floorf(beat / self._gridStepBeat + (0.5 as f32)) * self._gridStepBeat;
+    }
+
+    fn grid_rect(wf: f32, hf: f32) -> (f32, f32, f32, f32, f32) {
+        let vh = fmaxf(72.0 as f32, hf * (0.20 as f32));
+        let gx: f32 = 202.0 as f32;
+        let gy: f32 = 96.0 as f32;
+        let gw = fmaxf(1.0 as f32, wf - gx);
+        let gh = fmaxf(1.0 as f32, hf - gy - vh);
+        return (gx, gy, gw, gh, vh);
+    }
+
+    fn beat_width(clip: song.Clip?, gridW: f32) -> f32 {
+        var beats: f32 = 8.0 as f32;
+        if let c = clip {
+            let cb = ceilf(c.lenBars * (4.0 as f32));
+            if cb > beats { beats = cb; }
+        }
+        return (gridW / beats) * self._zoomX;
+    }
+
+    fn build_geometry(w: f64, h: f64) -> void {
+        self.sync_with_selected_clip();
+        guard let m = self.model else { return; }
+        guard let v = self.view else { return; }
+        let b = v.batch();
+        let clip = m.current_clip();
+        let wf = w as f32;
+        let hf = h as f32;
+        let topBarH: f32 = 34.0 as f32;
+        let infoH: f32 = 36.0 as f32;
+        let cycleH: f32 = 26.0 as f32;
+        let sideW: f32 = 148.0 as f32;
+        let keyW: f32 = 54.0 as f32;
+        let bodyY = topBarH + infoH;
+        let zeroC = mtl.rgb(0, 0, 0);
+        let (gridX, gridY, gridW, gridH, velH) = self.grid_rect(wf, hf);
+
+        b.rect(0.0 as f32, 0.0 as f32, wf, topBarH, 0.0 as f32, 0.0 as f32, 0.06 as f32, mtl.rgb(72, 72, 76), zeroC);
+        let btnWs: [f32] = [62.0 as f32, 76.0 as f32, 86.0 as f32, 72.0 as f32];
+        var bx: f32 = 12.0 as f32;
+        var bi: i32 = 0;
+        while bi < 4 {
+            let bw = btnWs[bi as usize];
+            b.rect(bx, 6.0 as f32, bw, 22.0 as f32, 4.0 as f32, 1.0 as f32, 0.05 as f32, mtl.rgb(56, 56, 60), mtl.rgb(32, 32, 35));
+            bx = bx + bw + (6.0 as f32);
+            bi = bi + 1;
+        }
+        wg.emit_info_line(b, topBarH, wf, infoH, 8);
+        b.rect(0.0 as f32, bodyY, sideW, hf - bodyY, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(54, 54, 58), zeroC);
+        b.rect(sideW - (1.0 as f32), bodyY, 1.0 as f32, hf - bodyY, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(24, 24, 26), zeroC);
+        var si: i32 = 0;
+        while si < 6 {
+            b.rect(8.0 as f32, bodyY + (10.0 as f32) + (si as f32) * (28.0 as f32), sideW - (16.0 as f32), 22.0 as f32, 3.0 as f32, 1.0 as f32, 0.04 as f32, mtl.rgb(66, 66, 70), mtl.rgb(34, 34, 36));
+            si = si + 1;
+        }
+        b.rect(sideW, bodyY, wf - sideW, cycleH, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(42, 42, 46), zeroC);
+
+        let beatW = self.beat_width(clip, gridW);
+        var cycX = gridX;
+        var cycW = gridW;
+        if let c = clip {
+            let cStart = (m.loopStartBeat - (c.startBar as f64) * 4.0) as f32;
+            let cEnd = (m.loopEndBeat - (c.startBar as f64) * 4.0) as f32;
+            let rx1 = gridX + fmaxf(0.0 as f32, cStart) * beatW;
+            let rx2 = gridX + fminf(gridW / fmaxf(beatW, 1.0 as f32), cEnd) * beatW;
+            if rx2 > rx1 { cycX = rx1; cycW = rx2 - rx1; }
+        }
+        b.rect(cycX, bodyY + (2.0 as f32), cycW, cycleH - (4.0 as f32), 2.0 as f32, 1.0 as f32, 0.08 as f32, mtl.rgb(108, 92, 198), mtl.rgb(48, 40, 92));
+
+        let rows: i32 = 36;
+        let pitchMax = self._pitchMin + rows - 1;
+        let rowH = gridH / (rows as f32);
+        var r: i32 = 0;
+        while r < rows {
+            let ry = gridY + (r as f32) * rowH;
+            let pitch = pitchMax - r;
+            let semi = pitch % 12;
+            let isBlack = semi == 1 || semi == 3 || semi == 6 || semi == 8 || semi == 10;
+            let keyDown = pitch == self._pressedKeyPitch;
+            var rFill = mtl.rgb(41, 41, 45);
+            if isBlack { rFill = mtl.rgb(33, 33, 36); }
+            b.rect(gridX, ry, gridW, rowH, 0.0 as f32, 0.0 as f32, 0.0 as f32, rFill, zeroC);
+            var rowLine = mtl.rgb(28, 28, 31);
+            if semi == 0 { rowLine = mtl.rgb(56, 56, 62); }
+            b.rect(gridX, ry + rowH - (1.0 as f32), gridW, 1.0 as f32, 0.0 as f32, 0.0 as f32, 0.0 as f32, rowLine, rowLine);
+
+            var keyFill = mtl.rgb(208, 208, 212);
+            var keyShade: f32 = 0.05 as f32;
+            if keyDown { keyFill = mtl.rgb(92, 168, 240); keyShade = 0.0 as f32; }
+            else if isBlack { keyFill = mtl.rgb(36, 36, 40); keyShade = 0.0 as f32; }
+            b.rect(sideW, ry, keyW - (1.0 as f32), rowH - (0.5 as f32), 1.0 as f32, 1.0 as f32, keyShade, keyFill, mtl.rgb(26, 26, 28));
+            r = r + 1;
+        }
+
+        var maxSteps = ceilf((gridW / fmaxf(beatW, 1.0 as f32)) / self._gridStepBeat) as i32 + 1;
+        if maxSteps > 256 { maxSteps = 256; }
+        var step: i32 = 0;
+        while step <= maxSteps {
+            let bt = (step as f32) * self._gridStepBeat;
+            let gx = gridX + bt * beatW;
+            if gx > gridX + gridW { break; }
+            let modBar = fabsf(fmodf(bt + (0.001 as f32), 4.0 as f32));
+            let modBeat = fabsf(fmodf(bt + (0.001 as f32), 1.0 as f32));
+            let isBar = modBar < (0.01 as f32);
+            let isBeat = modBeat < (0.01 as f32);
+            var lc = mtl.rgb(47, 47, 52);
+            var lw: f32 = 1.0 as f32;
+            var lineY = gridY;
+            var lineH = gridH + velH;
+            if isBar {
+                lc = mtl.rgb(108, 108, 116);
+                lw = 1.5 as f32;
+                lineY = bodyY;
+                lineH = cycleH + gridH + velH;
+            } else if isBeat {
+                lc = mtl.rgb(66, 66, 72);
+            }
+            b.rect(gx, lineY, lw, lineH, 0.0 as f32, 0.0 as f32, 0.0 as f32, lc, lc);
+            step = step + 1;
+        }
+
+        if let c = clip {
+            let trCol = wg.track_color(c.trackIdx);
+            var ni: i64 = 0;
+            while ni < (c.notes.count as i64) {
+                let n = c.notes[ni as usize];
+                let row = pitchMax - n.pitch;
+                if row >= 0 && row < rows {
+                    let nx = gridX + n.startBeat * beatW + (1.0 as f32);
+                    if nx <= gridX + gridW {
+                        let nw = fmaxf(5.0 as f32, fminf((gridX + gridW) - nx, n.lenBeat * beatW - (2.0 as f32)));
+                        let ny = gridY + (row as f32) * rowH + (0.5 as f32);
+                        let sel = ((ni as i32) == m.selectedNote) || self._is_selected(ni as i32);
+                        var fill = trCol;
+                        var bw: f32 = 1.0 as f32;
+                        var bc = mtl.rgb(30, 30, 34);
+                        if n.muted { fill = mtl.rgb(90, 90, 96); }
+                        else if sel { fill = mtl.rgb(218, 128, 232); bw = 1.5 as f32; bc = mtl.rgb(255, 255, 255); }
+                        b.rect(nx, ny, nw, fmaxf(rowH - (1.5 as f32), 3.0 as f32), 2.0 as f32, bw, 0.12 as f32, fill, bc);
+                        if nw > (10.0 as f32) {
+                            b.rect(nx + nw - (3.0 as f32), ny + (2.0 as f32), 2.0 as f32, fmaxf(2.0 as f32, rowH - (5.5 as f32)), 0.5 as f32, 0.0 as f32, 0.0 as f32, mtl.rgba(255, 255, 255, 0.45 as f32), zeroC);
+                        }
+                        let vBarH = ((n.velocity as f32) / (127.0 as f32)) * (velH - (22.0 as f32));
+                        b.rect(nx + (1.0 as f32), hf - vBarH - (4.0 as f32), 4.0 as f32, vBarH, 1.0 as f32, 0.0 as f32, 0.1 as f32, fill, zeroC);
+                    }
+                }
+                ni = ni + 1;
+            }
+        }
+
+        if self._dragMode == 3 {
+            let rx = fminf(self._boxStartX, self._boxEndX);
+            let ry = fminf(self._boxStartY, self._boxEndY);
+            let rw = fabsf(self._boxEndX - self._boxStartX);
+            let rh = fabsf(self._boxEndY - self._boxStartY);
+            b.rect(rx, ry, rw, rh, 1.0 as f32, 1.0 as f32, 0.0 as f32, mtl.rgba(92, 168, 240, 0.18 as f32), mtl.rgba(128, 198, 255, 0.85 as f32));
+        }
+
+        b.rect(sideW, hf - velH, wf - sideW, 1.5 as f32, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(76, 76, 82), zeroC);
+
+        var clipStartBeat: f64 = 0.0;
+        if let c = clip { clipStartBeat = (c.startBar as f64) * 4.0; }
+        let playX = gridX + ((m.playheadBeat - clipStartBeat) as f32) * beatW;
+        if playX >= gridX && playX <= gridX + gridW {
+            b.rect(playX - (4.0 as f32), bodyY + (1.0 as f32), 9.0 as f32, 8.0 as f32, 1.5 as f32, 0.0 as f32, 0.1 as f32, mtl.rgb(240, 242, 248), zeroC);
+            b.rect(playX, bodyY, 1.5 as f32, cycleH + gridH + velH, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(238, 240, 248), zeroC);
+        }
+    }
+
+    fn draw_labels(w: f64, h: f64) -> void {
+        guard let m = self.model else { return; }
+        let clip = m.current_clip();
+        let note = m.current_note();
+        wg.draw_text_rgb("Grid", 12.0, 10.0, 11.0, 0.90, 0.90, 0.90, false, wg.ALIGN_CENTER, 62.0);
+        wg.draw_text_rgb(self.grid_label(), 80.0, 10.0, 11.0, 0.90, 0.90, 0.90, true, wg.ALIGN_CENTER, 76.0);
+        var cName = "No Clip";
+        if let c = clip { cName = c.name; }
+        wg.draw_text_rgb(cName, 162.0, 10.0, 11.0, 0.90, 0.90, 0.90, true, wg.ALIGN_CENTER, 86.0);
+        let pct = (self._zoomX * (100.0 as f32) + (0.5 as f32)) as i32;
+        wg.draw_text_rgb("${pct}%", 254.0, 10.0, 11.0, 0.90, 0.90, 0.90, false, wg.ALIGN_CENTER, 72.0);
+
+        let keys = ["Pitch", "Start", "End", "Length", "Velocity", "Channel", "Off Vel", "Mute"];
+        var vals = ["-", "-", "-", "-", "-", "-", "-", "-"];
+        if let n = note {
+            var muteStr = "-";
+            if n.muted { muteStr = "M"; }
+            let lenHund = (n.lenBeat * (100.0 as f32) + (0.5 as f32)) as i32;
+            vals = [
+                wg.midi_name(n.pitch),
+                wg.format_bar_beat(n.startBeat as f64),
+                wg.format_bar_beat((n.startBeat + n.lenBeat) as f64),
+                "${lenHund / 100}.${lenHund % 100} b",
+                "${n.velocity}",
+                "1",
+                "64",
+                muteStr
+            ];
+        }
+        wg.draw_info_labels(34.0 as f32, w as f32, keys, vals);
+
+        let wf = w as f32;
+        let hf = h as f32;
+        let (gridX, gridY, gridW, gridH, velH) = self.grid_rect(wf, hf);
+        let beatW = self.beat_width(clip, gridW);
+        var baseBar: i32 = 1;
+        if let c = clip { baseBar = (floorf(c.startBar) as i32) + 1; }
+        var maxBars = ceilf((gridW / fmaxf(beatW, 1.0 as f32)) / (4.0 as f32)) as i32 + 1;
+        if maxBars > 64 { maxBars = 64; }
+        var bi: i32 = 0;
+        while bi < maxBars {
+            let bx = gridX + (bi as f32) * (4.0 as f32) * beatW + (4.0 as f32);
+            if bx > gridX + gridW - (14.0 as f32) { break; }
+            wg.draw_text_rgb("${baseBar + bi}", bx as f64, 76.0, 10.5, 0.90, 0.90, 0.90, true, wg.ALIGN_LEFT, 36.0);
+            bi = bi + 1;
+        }
+        let rows: i32 = 36;
+        let pitchMax = self._pitchMin + rows - 1;
+        let rowH = gridH / (rows as f32);
+        var r: i32 = 0;
+        while r < rows {
+            let pitch = pitchMax - r;
+            if pitch % 12 == 0 {
+                let ry = gridY + (r as f32) * rowH + fmaxf(0.0 as f32, (rowH - (12.0 as f32)) * (0.5 as f32));
+                wg.draw_text_rgb(wg.midi_name(pitch), 152.0, ry as f64, 8.5, 0.18, 0.18, 0.18, true, wg.ALIGN_RIGHT, 46.0);
+            }
+            r = r + 1;
+        }
+        let secs = ["Global Tracks", "Scale Assist", "Chord Edit", "Quantize", "Transpose", "Length"];
+        var si: i64 = 0;
+        while si < (secs.count as i64) {
+            wg.draw_text_rgb(secs[si as usize], 14.0, (86 + (si as i32) * 28) as f64, 10.5, 0.90, 0.90, 0.90, false, wg.ALIGN_LEFT, 130.0);
+            si = si + 1;
+        }
+        wg.draw_text_rgb("Double-click: add  ·  Drag: select  ·  Right-edge: resize  ·  G/H: zoom  ·  Del: delete",
+                         156.0, (hf - velH + (4.0 as f32)) as f64, 10.0, 0.75, 0.75, 0.75, true, wg.ALIGN_LEFT, 520.0);
+    }
+
+    fn _adjust_info_col(col: i32, delta: i32) -> void {
+        guard let m = self.model else { return; }
+        guard let c = m.current_clip() else { return; }
+        guard let n = m.current_note() else { return; }
+        if col == 0 {
+            m.push_undo();
+            var np = n.pitch + delta;
+            if np < 24 { np = 24; }
+            if np > 108 { np = 108; }
+            n.pitch = np;
+            m.audition_note(c.trackIdx, n.pitch, n.velocity);
+        } else if col == 1 {
+            m.push_undo();
+            n.startBeat = fmaxf(0.0 as f32, n.startBeat + (delta as f32) * self._gridStepBeat);
+        } else if col == 3 {
+            m.push_undo();
+            n.lenBeat = fmaxf(self._gridStepBeat, n.lenBeat + (delta as f32) * self._gridStepBeat);
+        } else if col == 4 {
+            m.push_undo();
+            var nv = n.velocity + delta * 8;
+            if nv < 1 { nv = 1; }
+            if nv > 127 { nv = 127; }
+            n.velocity = nv;
+        } else if col == 7 {
+            m.push_undo();
+            n.muted = !n.muted;
+        }
+        m.notify_changed();
+    }
+
+    fn handle_mouse_down(x: f64, y: f64, clicks: i32) -> void {
+        guard let m = self.model else { return; }
+        guard let v = self.view else { return; }
+        let px = x as f32;
+        let py = y as f32;
+        let wf = v.width() as f32;
+        let hf = v.height() as f32;
+
+        if py >= (6.0 as f32) && py <= (28.0 as f32) && px >= (80.0 as f32) && px <= (156.0 as f32) {
+            if self._gridStepBeat >= (0.99 as f32) { self._gridStepBeat = 0.5 as f32; }
+            else if self._gridStepBeat >= (0.49 as f32) { self._gridStepBeat = 0.25 as f32; }
+            else if self._gridStepBeat >= (0.24 as f32) { self._gridStepBeat = 0.125 as f32; }
+            else { self._gridStepBeat = 1.0 as f32; }
+            v.refresh();
+            return;
+        }
+        if py >= (34.0 as f32) && py <= (70.0 as f32) {
+            let colW = fminf(92.0 as f32, (wf - (20.0 as f32)) / (8.0 as f32));
+            let col = ((px - (10.0 as f32)) / colW) as i32;
+            if col >= 0 && col < 8 { self._adjust_info_col(col, 1); return; }
+        }
+        guard let clip = m.current_clip() else { return; }
+        let (gx, gy, gw, gh, vh) = self.grid_rect(wf, hf);
+        let rows: i32 = 36;
+        let pitchMax = self._pitchMin + rows - 1;
+        let beatW = self.beat_width(clip, gw);
+        let rowH = gh / (rows as f32);
+        let velTop = hf - vh;
+
+        if px >= gx && px <= gx + gw && py >= (70.0 as f32) && py < gy {
+            self._dragMode = 6;
+            let clipStartBeat = (clip.startBar as f64) * 4.0;
+            let b = fmaxf(0.0 as f32, (clipStartBeat + ((px - gx) / beatW) as f64) as f32);
+            m.seek_playhead(b as f64);
+            m.notify_mix_changed();
+            return;
+        }
+        if px >= (148.0 as f32) && px < gx && py >= gy && py < velTop {
+            var pitch = pitchMax - (((py - gy) / rowH) as i32);
+            if pitch < 24 { pitch = 24; }
+            if pitch > 108 { pitch = 108; }
+            self._dragMode = 5;
+            self._pressedKeyPitch = pitch;
+            m.audition_hold_start(clip.trackIdx, pitch, 108);
+            v.refresh();
+            return;
+        }
+        if px >= gx && py >= velTop {
+            var hit: i32 = -1;
+            var bestD: f32 = 12.0 as f32;
+            var i: i64 = 0;
+            while i < (clip.notes.count as i64) {
+                let noteObj = clip.notes[i as usize];
+                let d = fabsf(px - (gx + noteObj.startBeat * beatW + (3.0 as f32)));
+                if d < bestD { bestD = d; hit = i as i32; }
+                i = i + 1;
+            }
+            if hit >= 0 {
+                m.push_undo();
+                self._select_single(hit);
+                m.selectedNote = hit;
+                self._dragMode = 2;
+                let norm = (1.0 as f32) - (py - (velTop + (14.0 as f32))) / fmaxf(20.0 as f32, vh - (22.0 as f32));
+                var nv = (norm * (127.0 as f32)) as i32;
+                if nv < 1 { nv = 1; }
+                if nv > 127 { nv = 127; }
+                let hitNote = clip.notes[hit as usize];
+                hitNote.velocity = nv;
+                m.notify_changed();
+            }
+            return;
+        }
+        if px >= gx && py >= gy && py < velTop {
+            var i = (clip.notes.count as i32) - 1;
+            while i >= 0 {
+                let n = clip.notes[i as usize];
+                let row = pitchMax - n.pitch;
+                let nx = gx + n.startBeat * beatW;
+                let nw = fmaxf(7.0 as f32, n.lenBeat * beatW);
+                let ny = gy + (row as f32) * rowH;
+                if px >= nx && px <= nx + nw && py >= ny && py <= ny + rowH {
+                    m.push_undo();
+                    self._select_single(i);
+                    m.selectedNote = i;
+                    if px >= nx + nw - (7.0 as f32) {
+                        self._dragMode = 4;
+                    } else {
+                        self._dragMode = 1;
+                        self._dragStartBeat = n.startBeat - (px - gx) / beatW;
+                    }
+                    m.audition_hold_start(clip.trackIdx, n.pitch, n.velocity);
+                    m.notify_changed();
+                    return;
+                }
+                i = i - 1;
+            }
+            if clicks >= 2 {
+                let bt = fmaxf(0.0 as f32, self.snap_beat((px - gx) / beatW));
+                let pitch = pitchMax - (((py - gy) / rowH) as i32);
+                if pitch >= 24 && pitch <= 108 {
+                    m.push_undo();
+                    clip.notes.append(song.make_note(bt, self._gridStepBeat, pitch, 104));
+                    let ni = (clip.notes.count as i32) - 1;
+                    self._select_single(ni);
+                    m.selectedNote = ni;
+                    m.audition_hold_start(clip.trackIdx, pitch, 104);
+                    m.notify_changed();
+                }
+                return;
+            }
+            self._selected = [];
+            m.selectedNote = -1;
+            self._dragMode = 3;
+            self._boxStartX = px;
+            self._boxStartY = py;
+            self._boxEndX = px;
+            self._boxEndY = py;
+            m.notify_changed();
+        }
+    }
+
+    fn handle_mouse_drag(x: f64, y: f64) -> void {
+        if self._dragMode == 0 { return; }
+        guard let m = self.model else { return; }
+        guard let v = self.view else { return; }
+        guard let clip = m.current_clip() else { return; }
+        let px = x as f32;
+        let py = y as f32;
+        let wf = v.width() as f32;
+        let hf = v.height() as f32;
+        let (gx, gy, gw, gh, vh) = self.grid_rect(wf, hf);
+        let rows: i32 = 36;
+        let pitchMax = self._pitchMin + rows - 1;
+        let beatW = self.beat_width(clip, gw);
+        let rowH = gh / (rows as f32);
+
+        if self._dragMode == 6 {
+            let clipStartBeat = (clip.startBar as f64) * 4.0;
+            let b = fmaxf(0.0 as f32, (clipStartBeat + ((px - gx) / beatW) as f64) as f32);
+            m.seek_playhead(b as f64);
+            m.notify_mix_changed();
+            v.refresh_now();
+            return;
+        }
+        if self._dragMode == 5 {
+            var pitch = pitchMax - (((py - gy) / rowH) as i32);
+            if pitch < 24 { pitch = 24; }
+            if pitch > 108 { pitch = 108; }
+            if pitch != self._pressedKeyPitch {
+                self._pressedKeyPitch = pitch;
+                m.audition_hold_start(clip.trackIdx, pitch, 108);
+                v.refresh();
+            }
+            return;
+        }
+        if self._dragMode == 3 {
+            self._boxEndX = px;
+            self._boxEndY = py;
+            let rx = fminf(self._boxStartX, self._boxEndX);
+            let ry = fminf(self._boxStartY, self._boxEndY);
+            let rx2 = fmaxf(self._boxStartX, self._boxEndX);
+            let ry2 = fmaxf(self._boxStartY, self._boxEndY);
+            self._selected = [];
+            var lastSel: i32 = -1;
+            var i: i64 = 0;
+            while i < (clip.notes.count as i64) {
+                let n = clip.notes[i as usize];
+                let row = pitchMax - n.pitch;
+                let nx = gx + n.startBeat * beatW;
+                let nw = fmaxf(5.0 as f32, n.lenBeat * beatW);
+                let ny = gy + (row as f32) * rowH;
+                if nx + nw >= rx && nx <= rx2 && ny + rowH >= ry && ny <= ry2 {
+                    self._selected.append(i as i32);
+                    lastSel = i as i32;
+                }
+                i = i + 1;
+            }
+            m.selectedNote = lastSel;
+            v.refresh_now();
+            return;
+        }
+        guard let note = m.current_note() else { return; }
+        if self._dragMode == 1 {
+            note.startBeat = fmaxf(0.0 as f32, self.snap_beat_round((px - gx) / beatW + self._dragStartBeat));
+            var np = pitchMax - (((py - gy) / rowH) as i32);
+            if np < 24 { np = 24; }
+            if np > 108 { np = 108; }
+            if np != note.pitch {
+                note.pitch = np;
+                m.audition_hold_start(clip.trackIdx, np, note.velocity);
+            }
+            v.refresh_now();
+        } else if self._dragMode == 4 {
+            let endBeat = self.snap_beat_round((px - gx) / beatW);
+            note.lenBeat = fmaxf(self._gridStepBeat, endBeat - note.startBeat);
+            v.refresh_now();
+        } else if self._dragMode == 2 {
+            let velTop = hf - vh;
+            let norm = (1.0 as f32) - (py - (velTop + (14.0 as f32))) / fmaxf(20.0 as f32, vh - (22.0 as f32));
+            var nv = (norm * (127.0 as f32)) as i32;
+            if nv < 1 { nv = 1; }
+            if nv > 127 { nv = 127; }
+            note.velocity = nv;
+            v.refresh_now();
+        }
+    }
+
+    fn handle_mouse_up(x: f64, y: f64) -> void {
+        let _ = x;
+        let _ = y;
+        guard let m = self.model else { return; }
+        if self._dragMode == 1 || self._dragMode == 4 || self._dragMode == 5 {
+            m.audition_hold_end();
+        }
+        let changed = self._dragMode == 1 || self._dragMode == 2 || self._dragMode == 4;
+        self._pressedKeyPitch = -1;
+        self._dragMode = 0;
+        if changed {
+            m.notify_changed();
+        } else if let v = self.view {
+            v.refresh_now();
+        }
+    }
+
+    fn handle_key_down(kc: i32, flags: ui64) -> void {
+        guard let m = self.model else { return; }
+        guard let v = self.view else { return; }
+        if kc == 5 { // G: zoom out
+            self._zoomX = fmaxf(0.4 as f32, self._zoomX * (0.8 as f32));
+            v.refresh();
+            return;
+        }
+        if kc == 4 { // H: zoom in
+            self._zoomX = fminf(5.0 as f32, self._zoomX * (1.25 as f32));
+            v.refresh();
+            return;
+        }
+        if kc == 126 || kc == 125 || kc == 123 || kc == 124 {
+            guard let clip = m.current_clip() else { return; }
+            var targets: [i32] = [];
+            var ti: i64 = 0;
+            while ti < (self._selected.count as i64) {
+                targets.append(self._selected[ti as usize]);
+                ti = ti + 1;
+            }
+            if (targets.count as i64) == 0 && m.selectedNote >= 0 && (m.selectedNote as i64) < (clip.notes.count as i64) {
+                targets.append(m.selectedNote);
+            }
+            if (targets.count as i64) == 0 { return; }
+            m.push_undo();
+            let shift = (flags bitand MOD_SHIFT_BIT) != 0;
+            var stepSemi: i32 = 1;
+            if shift { stepSemi = 12; }
+            var audPitch: i32 = -1;
+            var audVel: i32 = 104;
+            var k: i64 = 0;
+            while k < (targets.count as i64) {
+                let idx = targets[k as usize];
+                if idx >= 0 && (idx as i64) < (clip.notes.count as i64) {
+                    let n = clip.notes[idx as usize];
+                    if kc == 126 {
+                        var np = n.pitch + stepSemi;
+                        if np > 108 { np = 108; }
+                        n.pitch = np; audPitch = np; audVel = n.velocity;
+                    } else if kc == 125 {
+                        var np = n.pitch - stepSemi;
+                        if np < 24 { np = 24; }
+                        n.pitch = np; audPitch = np; audVel = n.velocity;
+                    } else if kc == 123 {
+                        n.startBeat = fmaxf(0.0 as f32, n.startBeat - self._gridStepBeat);
+                    } else if kc == 124 {
+                        n.startBeat = n.startBeat + self._gridStepBeat;
+                    }
+                }
+                k = k + 1;
+            }
+            if audPitch >= 0 { m.audition_note(clip.trackIdx, audPitch, audVel); }
+            m.notify_changed();
+            return;
+        }
+        if kc == 51 || kc == 117 { // Delete / Backspace
+            guard let clip = m.current_clip() else { return; }
+            if (self._selected.count as i64) > 0 || (m.selectedNote >= 0 && (m.selectedNote as i64) < (clip.notes.count as i64)) {
+                m.push_undo();
+                var kept: [song.MidiNote] = [];
+                var i: i64 = 0;
+                while i < (clip.notes.count as i64) {
+                    let del = self._is_selected(i as i32) || (((self._selected.count as i64) == 0) && ((i as i32) == m.selectedNote));
+                    if !del { kept.append(clip.notes[i as usize]); }
+                    i = i + 1;
+                }
+                clip.notes = kept;
+                self._selected = [];
+                if (clip.notes.count as i64) > 0 { m.selectedNote = 0; } else { m.selectedNote = -1; }
+                m.notify_changed();
+            }
+            return;
+        }
+        if let cb = self.onKeyDown { cb(kc, flags); }
+    }
+
+    fn open*() -> void {
+        guard let w = self.win else { return; }
+        self.force_sync();
+        w.show();
+        if let v = self.view { v.refresh_now(); }
+    }
+
+    fn toggle*() -> void {
+        guard let w = self.win else { return; }
+        if w.isVisible() && w.isKeyWindow() {
+            w.hide();
+        } else {
+            self.open();
+        }
+    }
+
+    fn refresh*() -> void {
+        if let w = self.win {
+            if w.isVisible() {
+                if let v = self.view { v.refresh(); }
+            }
+        }
+    }
+
+    fn draw_metal_now*() -> void {
+        if let w = self.win {
+            if w.isVisible() {
+                if let v = self.view { v.draw_metal_now(); }
+            }
+        }
+    }
+}
+
+fn make_key_editor*(m: mdl.StudioModel) -> KeyEditorController {
+    let kc = KeyEditorController();
+    kc.model = m;
+    let w = ui.window_resizable("Key Editor — Piano Roll", 1040.0, 620.0);
+    w.setMinSize(680.0, 420.0);
+    w.setReleasedWhenClosed(false);
+    w.enableFullScreen();
+    w.setDarkAppearance();
+
+    let v = mtl.make_view(0.0, 0.0, 1040.0, 620.0);
+    v.set_full_autoresize();
+    v.on_build_geometry((bw: f64, bh: f64) -> void { kc.build_geometry(bw, bh); });
+    v.on_draw_labels((lw: f64, lh: f64) -> void { kc.draw_labels(lw, lh); });
+    v.on_mouse_down((x: f64, y: f64, c: i32) -> void { kc.handle_mouse_down(x, y, c); });
+    v.on_mouse_dragged((x: f64, y: f64) -> void { kc.handle_mouse_drag(x, y); });
+    v.on_mouse_up((x: f64, y: f64) -> void { kc.handle_mouse_up(x, y); });
+    v.on_key_down((code: i32, fl: ui64) -> void { kc.handle_key_down(code, fl); });
+
+    w.setContentObject(v.native_object());
+    kc.win = w;
+    kc.view = v;
+    return kc;
+}

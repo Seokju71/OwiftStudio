@@ -1,0 +1,756 @@
+// src/view_workspace.ow — Pure Owift Main Workspace (3-Zone Cubase layout, Info Line, Arranger, Pipeline, Transport)
+// 0 @objc, 0 .h
+import owift_metal.ui_sdf as mtl
+import cocoa_ui.app as ui
+import cocoa_ui.dialog as dlg
+import cocoa_ui.vector as vec
+import model as mdl
+import song_io as song
+import widgets as wg
+
+extern "C" fn fmaxf(a: f32, b: f32) -> f32;
+extern "C" fn fminf(a: f32, b: f32) -> f32;
+extern "C" fn fabsf(x: f32) -> f32;
+extern "C" fn floorf(x: f32) -> f32;
+extern "C" fn ceilf(x: f32) -> f32;
+extern "C" fn atof(s: @cStr) -> f64;
+
+class WorkspaceLayout : NSObject {
+    var wf: f32 = 0.0 as f32;
+    var hf: f32 = 0.0 as f32;
+    var topBarH: f32 = 36.0 as f32;
+    var infoH: f32 = 38.0 as f32;
+    var transportH: f32 = 38.0 as f32;
+    var leftW: f32 = 0.0 as f32;
+    var rightW: f32 = 0.0 as f32;
+    var lowerH: f32 = 26.0 as f32;
+    var headerW: f32 = 196.0 as f32;
+    var rulerH: f32 = 26.0 as f32;
+    var bodyY: f32 = 74.0 as f32;
+    var lowerY: f32 = 0.0 as f32;
+    var bodyH: f32 = 0.0 as f32;
+    var leftFullH: f32 = 0.0 as f32;
+    var centerX: f32 = 0.0 as f32;
+    var centerW: f32 = 0.0 as f32;
+    var arrX: f32 = 0.0 as f32;
+    var arrW: f32 = 0.0 as f32;
+    var barW: f32 = 0.0 as f32;
+    var trY: f32 = 0.0 as f32;
+    var midX: f32 = 0.0 as f32;
+    var faderH: f32 = 0.0 as f32;
+    var faderTop: f32 = 0.0 as f32;
+}
+
+class WorkspaceController* : NSObject {
+    var win*: ui.AppWindow?;
+    var view*: mtl.SdfView?;
+    var model*: mdl.StudioModel?;
+
+    var _showLeft: bool = true;
+    var _showRight: bool = true;
+    var _showLower: bool = true;
+    var _leftW: f32 = 214.0 as f32;
+    var _rightW: f32 = 210.0 as f32;
+    var _lowerH: f32 = 186.0 as f32;
+    var _zoomX: f32 = 1.0 as f32;
+    var _dragKind: i32 = 0; // 1=leftFader 2=leftPan 3=trackVol 4=clipMove 5=ruler 6=splitLeft 7=splitRight 8=splitLower
+    var _dragIdx: i32 = 0;
+    var _dragStartX: f32 = 0.0 as f32;
+    var _dragStartY: f32 = 0.0 as f32;
+    var _dragStartVal: f32 = 0.0 as f32;
+    var _cachedLayout: WorkspaceLayout = WorkspaceLayout();
+
+    var onOpenKeyEditor*: (() -> void)?;
+    var onTogglePlay*: (() -> void)?;
+    var onKeyDown*: ((i32, ui64) -> void)?;
+
+    fn toggle_left*() -> void { self._showLeft = !self._showLeft; self.refresh(); }
+    fn toggle_right*() -> void { self._showRight = !self._showRight; self.refresh(); }
+    fn toggle_lower*() -> void { self._showLower = !self._showLower; self.refresh(); }
+
+    fn refresh*() -> void {
+        if let v = self.view { v.refresh(); }
+    }
+
+    fn draw_metal_now*() -> void {
+        if let v = self.view { v.draw_metal_now(); }
+    }
+
+    fn _layout(w: f64, h: f64) -> WorkspaceLayout {
+        let wf = w as f32;
+        let hf = h as f32;
+        let topBarH: f32 = 36.0 as f32;
+        let infoH: f32 = 38.0 as f32;
+        let transportH: f32 = 38.0 as f32;
+        var leftW: f32 = 0.0 as f32;
+        if self._showLeft { leftW = self._leftW; }
+        var rightW: f32 = 0.0 as f32;
+        if self._showRight { rightW = self._rightW; }
+        var lowerH: f32 = 26.0 as f32;
+        if self._showLower { lowerH = fminf(self._lowerH, hf * (0.42 as f32)); }
+        let headerW: f32 = 196.0 as f32;
+        let rulerH: f32 = 26.0 as f32;
+        let bodyY = topBarH + infoH;
+        let lowerY = hf - transportH - lowerH;
+        let bodyH = fmaxf(120.0 as f32, lowerY - bodyY);
+        let trY = hf - transportH;
+        let leftFullH = trY - bodyY;
+        let centerX = leftW;
+        let centerW = fmaxf(200.0 as f32, wf - leftW - rightW);
+        let arrX = centerX + headerW;
+        let arrW = fmaxf(100.0 as f32, centerW - headerW);
+        let barW = (arrW / (12.0 as f32)) * self._zoomX;
+        let midX = wf * (0.5 as f32);
+        let faderH = fminf(170.0 as f32, fmaxf(72.0 as f32, leftFullH * (0.28 as f32)));
+        let faderTop = trY - (18.0 as f32) - (8.0 as f32) - (18.0 as f32) - (8.0 as f32) - faderH;
+        let l = self._cachedLayout;
+        l.wf = wf; l.hf = hf; l.topBarH = topBarH; l.infoH = infoH; l.transportH = transportH;
+        l.leftW = leftW; l.rightW = rightW; l.lowerH = lowerH; l.headerW = headerW; l.rulerH = rulerH;
+        l.bodyY = bodyY; l.lowerY = lowerY; l.bodyH = bodyH; l.leftFullH = leftFullH;
+        l.centerX = centerX; l.centerW = centerW; l.arrX = arrX; l.arrW = arrW; l.barW = barW;
+        l.trY = trY; l.midX = midX; l.faderH = faderH; l.faderTop = faderTop;
+        return l;
+    }
+
+    fn _sel_track() -> song.Track? {
+        guard let m = self.model else { return nil; }
+        if (m.tracks.count as i64) == 0 { return nil; }
+        var idx = m.selectedTrack;
+        let maxI = (m.tracks.count as i32) - 1;
+        if idx < 0 { idx = 0; }
+        if idx > maxI { idx = maxI; }
+        return m.tracks[idx as usize];
+    }
+
+    fn build_geometry(w: f64, h: f64) -> void {
+        guard let m = self.model else { return; }
+        guard let v = self.view else { return; }
+        let b = v.batch();
+        let selTrk = self._sel_track();
+        let l = self._layout(w, h);
+        let wf = l.wf; let hf = l.hf; let topBarH = l.topBarH; let infoH = l.infoH;
+        let leftW = l.leftW; let rightW = l.rightW; let lowerH = l.lowerH;
+        let headerW = l.headerW; let rulerH = l.rulerH; let bodyY = l.bodyY;
+        let lowerY = l.lowerY; let bodyH = l.bodyH; let leftFullH = l.leftFullH;
+        let centerX = l.centerX; let arrX = l.arrX; let arrW = l.arrW; let barW = l.barW;
+        let transportH = l.transportH; let trY = l.trY; let midX = l.midX;
+        let faderH = l.faderH; let faderTop = l.faderTop;
+        let zeroC = mtl.rgb(0, 0, 0);
+
+        b.rect(0.0 as f32, 0.0 as f32, wf, topBarH, 0.0 as f32, 0.0 as f32, 0.08 as f32, mtl.rgb(76, 76, 80), zeroC);
+        b.rect(0.0 as f32, topBarH - (1.0 as f32), wf, 1.0 as f32, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(28, 28, 30), zeroC);
+        var infoCols: i32 = 1;
+        if m.current_clip() != nil { infoCols = 10; }
+        wg.emit_info_line(b, topBarH, wf, infoH, infoCols);
+
+        if self._showLeft {
+            if let st = selTrk {
+                b.rect(0.0 as f32, bodyY, leftW, leftFullH, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(56, 56, 60), zeroC);
+                b.rect(leftW - (2.0 as f32), bodyY, 2.0 as f32, leftFullH, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(36, 36, 40), zeroC);
+                b.rect(0.0 as f32, bodyY, leftW - (2.0 as f32), 24.0 as f32, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(44, 44, 48), zeroC);
+                b.rect(4.0 as f32, bodyY + (2.0 as f32), 64.0 as f32, 20.0 as f32, 3.0 as f32, 1.0 as f32, 0.06 as f32, mtl.rgb(72, 72, 76), mtl.rgb(36, 36, 40));
+
+                let px: f32 = 12.0 as f32;
+                let pw: f32 = 92.0 as f32;
+                let py = bodyY + (34.0 as f32);
+                b.rect(px, py, pw, 19.0 as f32, 4.0 as f32, 1.0 as f32, 0.10 as f32, mtl.rgb(52, 160, 76), mtl.rgb(24, 82, 36));
+                b.rect(px, py + (25.0 as f32), pw, 18.0 as f32, 4.0 as f32, 1.0 as f32, 0.10 as f32, mtl.rgb(44, 114, 198), mtl.rgb(22, 58, 104));
+                b.rect(px, py + (47.0 as f32), pw, 18.0 as f32, 4.0 as f32, 1.0 as f32, 0.10 as f32, mtl.rgb(44, 114, 198), mtl.rgb(22, 58, 104));
+                b.rect(px, py + (76.0 as f32), pw - (18.0 as f32), 16.0 as f32, 3.5 as f32, 1.0 as f32, 0.08 as f32, mtl.rgb(44, 114, 198), mtl.rgb(22, 58, 104));
+                wg.emit_knob(b, px + pw - (6.0 as f32), py + (84.0 as f32), 14.0 as f32, m.echoWet * (2.0 as f32) - (1.0 as f32));
+
+                var li: i32 = 0;
+                while li < 4 {
+                    b.rect(114.0 as f32, bodyY + (34.0 as f32) + (li as f32) * (32.0 as f32), fmaxf(40.0 as f32, leftW - (126.0 as f32)), 26.0 as f32, 3.5 as f32, 1.0 as f32, 0.04 as f32, mtl.rgb(66, 66, 70), mtl.rgb(34, 34, 38));
+                    li = li + 1;
+                }
+
+                let bottomY = trY;
+                let tagH: f32 = 18.0 as f32;
+                let msH: f32 = 18.0 as f32;
+                let panY = faderTop - (22.0 as f32);
+                b.rect(4.0 as f32, panY - (22.0 as f32), leftW - (9.0 as f32), 1.0 as f32, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(74, 74, 80), zeroC);
+
+                let faderCX = px + (28.0 as f32);
+                wg.emit_knob(b, faderCX + (16.0 as f32), panY, 24.0 as f32, st.pan);
+                wg.emit_fader(b, faderCX, faderTop, faderH, st.volume);
+                wg.emit_stereo_meter_hold(b, faderCX + (42.0 as f32), faderTop, 16.0 as f32, faderH, st.meterL, st.meterR, st.peakHoldL, st.peakHoldR, true);
+                let msY = faderTop + faderH + (8.0 as f32);
+                var mCol = mtl.rgb(70, 70, 74);
+                if st.mute { mCol = mtl.rgb(62, 142, 248); }
+                var sCol = mtl.rgb(70, 70, 74);
+                if st.solo { sCol = mtl.rgb(228, 194, 58); }
+                b.rect(px, msY, 42.0 as f32, msH, 3.5 as f32, 1.0 as f32, 0.06 as f32, mCol, mtl.rgb(32, 32, 36));
+                b.rect(px + (48.0 as f32), msY, 42.0 as f32, msH, 3.5 as f32, 1.0 as f32, 0.06 as f32, sCol, mtl.rgb(32, 32, 36));
+                b.rect(px, bottomY - tagH - (4.0 as f32), pw, tagH, 3.0 as f32, 0.0 as f32, 0.08 as f32, wg.track_color(st.colorIdx), zeroC);
+            }
+        }
+
+        b.rect(centerX, bodyY, headerW, bodyH, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(48, 48, 52), zeroC);
+        b.rect(centerX + headerW - (1.0 as f32), bodyY, 1.0 as f32, bodyH, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(24, 24, 26), zeroC);
+        b.rect(arrX, bodyY, arrW, rulerH, 0.0 as f32, 0.0 as f32, 0.05 as f32, mtl.rgb(56, 56, 60), zeroC);
+        b.rect(arrX, bodyY + rulerH - (1.0 as f32), arrW, 1.0 as f32, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(26, 26, 28), zeroC);
+
+        let bars: i32 = 12;
+        var loopCol = mtl.rgb(82, 82, 90);
+        if m.isLooping { loopCol = mtl.rgb(92, 132, 232); }
+        b.rect(arrX + ((m.loopStartBeat / 4.0) as f32) * barW, bodyY + (2.0 as f32),
+               fminf(arrW, (((m.loopEndBeat - m.loopStartBeat) / 4.0) as f32) * barW), 6.0 as f32, 2.0 as f32, 0.0 as f32, 0.1 as f32, loopCol, zeroC);
+
+        let rowH: f32 = 60.0 as f32;
+        var t: i32 = 0;
+        while t < (m.tracks.count as i32) {
+            let tr = m.tracks[t as usize];
+            let ry = bodyY + rulerH + (t as f32) * rowH;
+            if ry > bodyY + bodyH { break; }
+            let sel = t == m.selectedTrack;
+            var hFill = mtl.rgb(60, 60, 64);
+            var hBorder = mtl.rgb(32, 32, 36);
+            if sel { hFill = mtl.rgb(76, 76, 82); hBorder = mtl.rgb(112, 148, 212); }
+            b.rect(centerX + (2.0 as f32), ry + (2.0 as f32), headerW - (5.0 as f32), rowH - (4.0 as f32), 3.5 as f32, 1.0 as f32, 0.04 as f32, hFill, hBorder);
+            b.rect(centerX + (3.0 as f32), ry + (3.0 as f32), 5.0 as f32, rowH - (6.0 as f32), 2.0 as f32, 0.0 as f32, 0.08 as f32, wg.track_color(tr.colorIdx), zeroC);
+            var mFill = mtl.rgb(72, 72, 76);
+            if tr.mute { mFill = mtl.rgb(62, 142, 248); }
+            var sFill = mtl.rgb(72, 72, 76);
+            if tr.solo { sFill = mtl.rgb(228, 194, 58); }
+            b.rect(centerX + (14.0 as f32), ry + (34.0 as f32), 22.0 as f32, 16.0 as f32, 3.0 as f32, 1.0 as f32, 0.04 as f32, mFill, mtl.rgb(34, 34, 38));
+            b.rect(centerX + (40.0 as f32), ry + (34.0 as f32), 22.0 as f32, 16.0 as f32, 3.0 as f32, 1.0 as f32, 0.04 as f32, sFill, mtl.rgb(34, 34, 38));
+            b.rect(centerX + (72.0 as f32), ry + (40.0 as f32), 82.0 as f32, 5.0 as f32, 2.5 as f32, 1.0 as f32, 0.0 as f32, mtl.rgb(28, 28, 30), mtl.rgb(44, 44, 48));
+            b.rect(centerX + (72.0 as f32) + tr.volume * (71.0 as f32), ry + (36.0 as f32), 11.0 as f32, 13.0 as f32, 5.0 as f32, 1.0 as f32, 0.12 as f32, mtl.rgb(206, 206, 210), mtl.rgb(42, 42, 46));
+            wg.emit_knob(b, centerX + (174.0 as f32), ry + (42.0 as f32), 16.0 as f32, tr.pan);
+            var laneFill = mtl.rgb(35, 35, 38);
+            if t % 2 == 0 { laneFill = mtl.rgb(39, 39, 42); }
+            b.rect(arrX, ry, arrW, rowH - (1.0 as f32), 0.0 as f32, 0.0 as f32, 0.0 as f32, laneFill, zeroC);
+            b.rect(arrX, ry + rowH - (1.0 as f32), arrW, 1.0 as f32, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(24, 24, 26), zeroC);
+            t = t + 1;
+        }
+
+        var barI: i32 = 0;
+        while barI <= bars {
+            var lc = mtl.rgb(52, 52, 56);
+            if barI % 4 == 0 { lc = mtl.rgb(84, 84, 90); }
+            b.rect(arrX + (barI as f32) * barW, bodyY + rulerH, 1.0 as f32, bodyH - rulerH, 0.0 as f32, 0.0 as f32, 0.0 as f32, lc, lc);
+            barI = barI + 1;
+        }
+
+        var ci: i64 = 0;
+        while ci < (m.clips.count as i64) {
+            let c = m.clips[ci as usize];
+            let cx = arrX + c.startBar * barW + (2.0 as f32);
+            let cw = c.lenBars * barW - (4.0 as f32);
+            let cy = bodyY + rulerH + (c.trackIdx as f32) * rowH + (4.0 as f32);
+            if cy <= bodyY + bodyH {
+                let base = wg.track_color(c.trackIdx);
+                let br = (base.r * (255.0 as f32)) as i32;
+                let bg = (base.g * (255.0 as f32)) as i32;
+                let bb = (base.b * (255.0 as f32)) as i32;
+                let sel = (ci as i32) == m.selectedClip;
+                var alpha: f32 = 0.30 as f32;
+                var bW: f32 = 1.0 as f32;
+                var bc = mtl.rgba(br, bg, bb, 0.82 as f32);
+                if c.muted { alpha = 0.14 as f32; }
+                else if sel { alpha = 0.44 as f32; bW = 1.5 as f32; bc = mtl.rgb(235, 238, 245); }
+                b.rect(cx, cy, cw, rowH - (9.0 as f32), 3.5 as f32, bW, 0.06 as f32, mtl.rgba(br, bg, bb, alpha), bc);
+                b.rect(cx + (1.0 as f32), cy + (1.0 as f32), cw - (2.0 as f32), 14.0 as f32, 2.0 as f32, 0.0 as f32, 0.06 as f32, mtl.rgba(br, bg, bb, 0.72 as f32), zeroC);
+
+                if (c.notes.count as i64) > 0 && cw > (14.0 as f32) {
+                    var minP: i32 = 127;
+                    var maxP: i32 = 0;
+                    var ni: i64 = 0;
+                    while ni < (c.notes.count as i64) {
+                        let nObj = c.notes[ni as usize];
+                        let p = nObj.pitch;
+                        if p < minP { minP = p; }
+                        if p > maxP { maxP = p; }
+                        ni = ni + 1;
+                    }
+                    let pitchSpan = fmaxf(12.0 as f32, (maxP - minP + 2) as f32);
+                    let bodyTop = cy + (17.0 as f32);
+                    let bodyHgt = (rowH - (9.0 as f32)) - (20.0 as f32);
+                    let clipBeats = fmaxf(0.25 as f32, c.lenBars * (4.0 as f32));
+                    var noteCol = mtl.rgba(244, 246, 250, 0.88 as f32);
+                    if c.muted { noteCol = mtl.rgba(180, 180, 186, 0.45 as f32); }
+                    var nj: i64 = 0;
+                    while nj < (c.notes.count as i64) {
+                        let n = c.notes[nj as usize];
+                        if !n.muted {
+                            let nx = cx + (3.0 as f32) + (n.startBeat / clipBeats) * (cw - (6.0 as f32));
+                            if nx < cx + cw - (3.0 as f32) {
+                                let nw = fmaxf(2.5 as f32, fminf((cx + cw - (3.0 as f32)) - nx, (n.lenBeat / clipBeats) * (cw - (6.0 as f32))));
+                                let normY = (1.0 as f32) - (((n.pitch - minP + 1) as f32) / pitchSpan);
+                                let ny = bodyTop + normY * fmaxf(4.0 as f32, bodyHgt - (3.0 as f32));
+                                b.rect(nx, ny, nw, 2.6 as f32, 0.8 as f32, 0.0 as f32, 0.0 as f32, noteCol, zeroC);
+                            }
+                        }
+                        nj = nj + 1;
+                    }
+                }
+            }
+            ci = ci + 1;
+        }
+        b.rect(arrX + ((m.playheadBeat / 4.0) as f32) * barW, bodyY, 1.5 as f32, bodyH, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(232, 232, 238), zeroC);
+
+        if self._showRight {
+            let rx = wf - rightW;
+            b.rect(rx, bodyY, rightW, bodyH, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(54, 54, 58), zeroC);
+            b.rect(rx, bodyY, 2.0 as f32, bodyH, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(36, 36, 40), zeroC);
+            b.rect(rx + (2.0 as f32), bodyY, rightW - (2.0 as f32), 24.0 as f32, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(44, 44, 48), zeroC);
+            var ri: i32 = 0;
+            while ri < (m.tracks.count as i32) && ri < 6 {
+                let cy = bodyY + (34.0 as f32) + (ri as f32) * (52.0 as f32);
+                if cy + (44.0 as f32) > bodyY + bodyH { break; }
+                b.rect(rx + (10.0 as f32), cy, rightW - (20.0 as f32), 44.0 as f32, 4.0 as f32, 1.0 as f32, 0.05 as f32, mtl.rgb(66, 66, 70), mtl.rgb(32, 32, 36));
+                b.circle(rx + (23.0 as f32), cy + (15.0 as f32), 10.0 as f32, 0.0 as f32, 0.0 as f32, wg.track_color(ri), zeroC);
+                let rTr = m.tracks[ri as usize];
+                wg.emit_knob(b, rx + rightW - (36.0 as f32), cy + (22.0 as f32), 18.0 as f32, rTr.pan);
+                ri = ri + 1;
+            }
+        }
+
+        let pipeX = leftW;
+        let pipeW = wf - leftW;
+        let tabBarH: f32 = 26.0 as f32;
+        b.rect(pipeX, lowerY, pipeW, lowerH, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(46, 46, 50), zeroC);
+        b.rect(pipeX, lowerY, pipeW, 2.0 as f32, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(32, 32, 36), zeroC);
+        b.rect(pipeX, lowerY + (2.0 as f32), pipeW, tabBarH, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(60, 60, 64), zeroC);
+        b.rect(pipeX + (10.0 as f32), lowerY + (5.0 as f32), 168.0 as f32, 20.0 as f32, 3.5 as f32, 1.0 as f32, 0.06 as f32, mtl.rgb(84, 84, 90), mtl.rgb(36, 36, 40));
+
+        if self._showLower {
+            let cardY = lowerY + tabBarH + (10.0 as f32);
+            let cardH = fmaxf(80.0 as f32, lowerH - tabBarH - (18.0 as f32));
+            let cWs: [f32] = [96.0 as f32, 200.0 as f32, 146.0 as f32, 146.0 as f32, 98.0 as f32];
+            var dx = pipeX + (14.0 as f32);
+            var pi: i32 = 0;
+            while pi < 5 {
+                if dx + (40.0 as f32) > wf { break; }
+                let cw = cWs[pi as usize];
+                var pillCol = mtl.rgb(196, 48, 140);
+                if pi == 0 { pillCol = mtl.rgb(108, 92, 198); }
+                else if pi == 1 { pillCol = mtl.rgb(52, 160, 76); }
+                else if pi == 2 || pi == 3 { pillCol = mtl.rgb(44, 114, 198); }
+                if pi > 0 {
+                    b.rect(dx - (16.0 as f32), cardY + cardH * (0.5 as f32) - (1.5 as f32), 16.0 as f32, 3.0 as f32, 1.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(138, 146, 162), zeroC);
+                }
+                b.rect(dx, cardY, cw, cardH, 5.0 as f32, 1.0 as f32, 0.05 as f32, mtl.rgb(62, 62, 66), mtl.rgb(30, 30, 34));
+                b.rect(dx + (7.0 as f32), cardY + (7.0 as f32), cw - (14.0 as f32), 18.0 as f32, 3.5 as f32, 0.0 as f32, 0.10 as f32, pillCol, zeroC);
+                if pi == 1 {
+                    var k: i32 = 0;
+                    while k < 4 {
+                        wg.emit_knob(b, dx + (28.0 as f32) + (k as f32) * (46.0 as f32), cardY + cardH * (0.62 as f32), 24.0 as f32, (-0.4 as f32) + (k as f32) * (0.35 as f32));
+                        k = k + 1;
+                    }
+                } else if pi == 2 || pi == 3 {
+                    var k: i32 = 0;
+                    while k < 3 {
+                        wg.emit_knob(b, dx + (28.0 as f32) + (k as f32) * (44.0 as f32), cardY + cardH * (0.62 as f32), 24.0 as f32, (-0.3 as f32) + (k as f32) * (0.3 as f32));
+                        k = k + 1;
+                    }
+                } else if pi == 4 {
+                    wg.emit_stereo_meter_hold(b, dx + cw * (0.5 as f32) + (2.0 as f32), cardY + (40.0 as f32), 18.0 as f32, fmaxf(24.0 as f32, cardH - (48.0 as f32)), m.outMeterL, m.outMeterR, m.outPeakHoldL, m.outPeakHoldR, true);
+                }
+                dx = dx + cw + (16.0 as f32);
+                pi = pi + 1;
+            }
+        }
+
+        b.rect(0.0 as f32, trY, wf, transportH, 0.0 as f32, 0.0 as f32, 0.06 as f32, mtl.rgb(54, 54, 58), zeroC);
+        b.rect(0.0 as f32, trY, wf, 1.0 as f32, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(24, 24, 26), zeroC);
+        b.rect(midX - (240.0 as f32), trY + (6.0 as f32), 110.0 as f32, 26.0 as f32, 4.0 as f32, 1.0 as f32, 0.0 as f32, mtl.rgb(26, 26, 30), mtl.rgb(16, 16, 18));
+        var loopBtn = mtl.rgb(68, 68, 72);
+        if m.isLooping { loopBtn = mtl.rgb(112, 92, 206); }
+        var playBtn = mtl.rgb(76, 76, 82);
+        if m.isPlaying { playBtn = mtl.rgb(58, 174, 86); }
+        var ti: i32 = 0;
+        while ti < 4 {
+            var tbCol = mtl.rgb(76, 76, 82);
+            if ti == 0 { tbCol = loopBtn; }
+            else if ti == 2 { tbCol = playBtn; }
+            else if ti == 3 { tbCol = mtl.rgb(186, 62, 56); }
+            b.rect(midX - (88.0 as f32) + (ti as f32) * (44.0 as f32), trY + (6.0 as f32), 38.0 as f32, 26.0 as f32, 4.0 as f32, 1.0 as f32, 0.08 as f32, tbCol, mtl.rgb(28, 28, 32));
+            ti = ti + 1;
+        }
+        b.rect(midX + (120.0 as f32), trY + (6.0 as f32), 92.0 as f32, 26.0 as f32, 4.0 as f32, 1.0 as f32, 0.0 as f32, mtl.rgb(26, 26, 30), mtl.rgb(16, 16, 18));
+    }
+
+    fn draw_labels(w: f64, h: f64) -> void {
+        guard let m = self.model else { return; }
+        let selTrk = self._sel_track();
+        let clip = m.current_clip();
+        let l = self._layout(w, h);
+        let wf = l.wf; let topBarH = l.topBarH;
+        let leftW = l.leftW; let rightW = l.rightW;
+        let bodyY = l.bodyY; let lowerY = l.lowerY;
+        let arrX = l.arrX; let arrW = l.arrW; let barW = l.barW;
+        let trY = l.trY; let midX = l.midX;
+        let faderH = l.faderH; let faderTop = l.faderTop;
+
+        wg.draw_text_rgb("Owift Studio  —  ${m.songTitle}  |  Cmd+O Open · Cmd+S Save · Cmd+E Editor · Cmd+M Mixer",
+                         14.0, 11.0, 11.0, 0.92, 0.92, 0.92, true, wg.ALIGN_LEFT, w - 260.0);
+        wg.draw_text_rgb(m.statusText, w - 250.0, 12.0, 9.5, 0.52, 0.88, 0.60, false, wg.ALIGN_RIGHT, 236.0);
+
+        if let c = clip {
+            var muteStr = "-";
+            if c.muted { muteStr = "M"; }
+            let len10 = (c.lenBars * (10.0 as f32) + (0.5 as f32)) as i32;
+            let keys = ["Name", "Start", "End", "Length", "Offset", "Mute", "Lock", "Transpose", "Velocity", "Root Key"];
+            let vals = [
+                c.name,
+                wg.format_bar_beat((c.startBar as f64) * 4.0),
+                wg.format_bar_beat(((c.startBar + c.lenBars) as f64) * 4.0),
+                "${len10 / 10}.${len10 % 10} Bars",
+                "0. 0. 0. 0",
+                muteStr,
+                "-",
+                "${c.transpose}",
+                "0",
+                "-"
+            ];
+            wg.draw_info_labels(topBarH, wf, keys, vals);
+        } else {
+            wg.draw_text_rgb("No Object Selected", 0.0, (topBarH + (12.0 as f32)) as f64, 11.0, 0.68, 0.68, 0.68, true, wg.ALIGN_CENTER, w);
+        }
+
+        if self._showLeft {
+            if let st = selTrk {
+                wg.draw_text_rgb("Channel", 4.0, (bodyY + (5.0 as f32)) as f64, 10.0, 0.92, 0.92, 0.92, true, wg.ALIGN_CENTER, 64.0);
+                wg.draw_text_rgb("Inspector", 74.0, (bodyY + (5.0 as f32)) as f64, 10.0, 0.68, 0.68, 0.68, false, wg.ALIGN_CENTER, 64.0);
+                wg.draw_text_rgb(st.instrument, 12.0, (bodyY + (37.0 as f32)) as f64, 9.5, 0.92, 0.92, 0.92, true, wg.ALIGN_CENTER, 92.0);
+                wg.draw_text_rgb("Echo", 12.0, (bodyY + (62.0 as f32)) as f64, 9.5, 0.92, 0.92, 0.92, false, wg.ALIGN_CENTER, 92.0);
+                wg.draw_text_rgb("LPF", 12.0, (bodyY + (84.0 as f32)) as f64, 9.5, 0.92, 0.92, 0.92, false, wg.ALIGN_CENTER, 92.0);
+                wg.draw_text_rgb("Bus 1", 12.0, (bodyY + (112.0 as f32)) as f64, 9.0, 0.92, 0.92, 0.92, false, wg.ALIGN_CENTER, 74.0);
+                let bottomY = trY;
+                let trkPk = fmaxf(st.peakHoldL, st.peakHoldR);
+                let meterX = (12.0 as f32) + (28.0 as f32) + (42.0 as f32);
+                wg.draw_knob_ring((12.0 as f32) + (28.0 as f32) + (16.0 as f32), faderTop - (22.0 as f32), 24.0 as f32, st.pan);
+                wg.draw_text_rgb(wg.format_db(trkPk), (meterX - (14.0 as f32)) as f64, (faderTop - (13.0 as f32)) as f64, 8.5, 0.78, 0.90, 0.80, true, wg.ALIGN_CENTER, 46.0);
+                wg.draw_meter_scale_labels(meterX, faderTop, faderH);
+                wg.draw_text_rgb("M", 12.0, (faderTop + faderH + (10.0 as f32)) as f64, 9.5, 0.92, 0.92, 0.92, true, wg.ALIGN_CENTER, 42.0);
+                var sCol: f64 = 0.92;
+                if st.solo { sCol = 0.0; }
+                wg.draw_text_rgb("S", 60.0, (faderTop + faderH + (10.0 as f32)) as f64, 9.5, sCol, sCol, sCol, true, wg.ALIGN_CENTER, 42.0);
+                wg.draw_text_rgb(st.name, 12.0, (bottomY - (19.0 as f32)) as f64, 9.5, 0.92, 0.92, 0.92, true, wg.ALIGN_CENTER, 92.0);
+            }
+        }
+
+        var t: i32 = 0;
+        while t < (m.tracks.count as i32) {
+            let tr = m.tracks[t as usize];
+            let ry = bodyY + (26.0 as f32) + (t as f32) * (60.0 as f32);
+            if ry > lowerY - (20.0 as f32) { break; }
+            wg.draw_text_rgb(tr.name, (leftW + (14.0 as f32)) as f64, (ry + (10.0 as f32)) as f64, 11.0, 0.92, 0.92, 0.92, true, wg.ALIGN_LEFT, 150.0);
+            wg.draw_text_rgb("M", (leftW + (14.0 as f32)) as f64, (ry + (36.0 as f32)) as f64, 9.0, 0.92, 0.92, 0.92, true, wg.ALIGN_CENTER, 22.0);
+            var sCol: f64 = 0.92;
+            if tr.solo { sCol = 0.0; }
+            wg.draw_text_rgb("S", (leftW + (40.0 as f32)) as f64, (ry + (36.0 as f32)) as f64, 9.0, sCol, sCol, sCol, true, wg.ALIGN_CENTER, 22.0);
+            t = t + 1;
+        }
+
+        var maxArrBars = ceilf(arrW / fmaxf(barW, 1.0 as f32)) as i32 + 1;
+        if maxArrBars > 64 { maxArrBars = 64; }
+        var bi: i32 = 0;
+        while bi < maxArrBars {
+            let bx = arrX + (bi as f32) * barW + (4.0 as f32);
+            if bx > arrX + arrW - (14.0 as f32) { break; }
+            wg.draw_text_rgb("${bi + 1}", bx as f64, (bodyY + (10.0 as f32)) as f64, 10.0, 0.92, 0.92, 0.92, true, wg.ALIGN_LEFT, 28.0);
+            bi = bi + 1;
+        }
+        var ci: i64 = 0;
+        while ci < (m.clips.count as i64) {
+            let c = m.clips[ci as usize];
+            let cy = bodyY + (26.0 as f32) + (c.trackIdx as f32) * (60.0 as f32) + (5.0 as f32);
+            if cy <= lowerY - (16.0 as f32) {
+                wg.draw_text_rgb(c.name, (arrX + c.startBar * barW + (6.0 as f32)) as f64, cy as f64, 9.0, 0.92, 0.92, 0.92, true, wg.ALIGN_LEFT, fmaxf(30.0 as f32, c.lenBars * barW - (12.0 as f32)) as f64);
+            }
+            ci = ci + 1;
+        }
+
+        if self._showRight {
+            let rx = wf - rightW;
+            wg.draw_text_rgb("VSTi / Rack", (rx + (10.0 as f32)) as f64, (bodyY + (5.0 as f32)) as f64, 10.0, 0.92, 0.92, 0.92, true, wg.ALIGN_LEFT, 80.0);
+            var ri: i32 = 0;
+            while ri < (m.tracks.count as i32) && ri < 6 {
+                let cy = bodyY + (48.0 as f32) + (ri as f32) * (52.0 as f32);
+                if cy > lowerY - (20.0 as f32) { break; }
+                let rTr = m.tracks[ri as usize];
+                wg.draw_text_rgb(rTr.name, (rx + (34.0 as f32)) as f64, cy as f64, 10.0, 0.92, 0.92, 0.92, false, wg.ALIGN_LEFT, fmaxf(40.0 as f32, rightW - (90.0 as f32)) as f64);
+                ri = ri + 1;
+            }
+        }
+
+        wg.draw_text_rgb("Instrument / Audio Pipeline", (leftW + (10.0 as f32)) as f64, (lowerY + (6.0 as f32)) as f64, 10.0, 0.92, 0.92, 0.92, true, wg.ALIGN_CENTER, 168.0);
+        if self._showLower {
+            if let st = selTrk {
+                let cardY = lowerY + (36.0 as f32);
+                let cWs: [f32] = [96.0 as f32, 200.0 as f32, 146.0 as f32, 146.0 as f32, 98.0 as f32];
+                let pTitles = ["MIDI In", st.instrument, "SNES Echo", "One-Pole LPF", "Stereo Out"];
+                var dx = leftW + (14.0 as f32);
+                var pi: i32 = 0;
+                while pi < 5 {
+                    if dx + (40.0 as f32) > wf { break; }
+                    let cw = cWs[pi as usize];
+                    wg.draw_text_rgb(pTitles[pi as usize], (dx + (7.0 as f32)) as f64, (cardY + (9.0 as f32)) as f64, 9.5, 0.92, 0.92, 0.92, true, wg.ALIGN_CENTER, (cw - (14.0 as f32)) as f64);
+                    if pi == 2 {
+                        // Crisp vector decaying echo taps preview
+                        let ex = (dx + (16.0 as f32)) as f64;
+                        let ey = (cardY + (44.0 as f32)) as f64;
+                        var ti: i32 = 0;
+                        while ti < 6 {
+                            let hTap = 14.0 * (1.0 - (ti as f64) * 0.14) * (0.4 + (m.echoWet as f64) * 1.6);
+                            vec.line(ex + (ti as f64) * 18.0, ey, ex + (ti as f64) * 18.0, ey - hTap, 2.2, 0.36, 0.72, 0.98, 0.85);
+                            ti = ti + 1;
+                        }
+                    } else if pi == 3 {
+                        // Crisp cubic Bezier LPF frequency response curve
+                        let fx = (dx + (14.0 as f32)) as f64;
+                        let fy = (cardY + (34.0 as f32)) as f64;
+                        let cutX = fx + 24.0 + (m.lpfCut as f64) * 74.0;
+                        vec.bezier_curve(fx, fy, cutX, fy, cutX + 12.0, fy + 2.0, fx + 118.0, fy + 18.0, 2.0, 0.36, 0.78, 0.98, 0.90);
+                    } else if pi == 4 {
+                        let outPk = fmaxf(m.outPeakHoldL, m.outPeakHoldR);
+                        wg.draw_text_rgb("${wg.format_db(outPk)} dB", (dx + (4.0 as f32)) as f64, (cardY + (26.0 as f32)) as f64, 8.5, 0.78, 0.90, 0.80, true, wg.ALIGN_CENTER, (cw - (8.0 as f32)) as f64);
+                        wg.draw_meter_scale_labels(dx + cw * (0.5 as f32) + (2.0 as f32), cardY + (40.0 as f32), fmaxf(24.0 as f32, (l.lowerH - (26.0 as f32) - (18.0 as f32)) - (48.0 as f32)));
+                    }
+                    dx = dx + cw + (16.0 as f32);
+                    pi = pi + 1;
+                }
+            }
+        }
+
+        wg.draw_text_rgb(wg.format_bar_beat(m.playheadBeat), (midX - (240.0 as f32)) as f64, (trY + (12.0 as f32)) as f64, 12.0, 0.92, 0.92, 0.92, true, wg.ALIGN_CENTER, 110.0);
+        let btnCY = (trY + (19.0 as f32)) as f64;
+        vec.icon_loop((midX - (69.0 as f32)) as f64, btnCY, 12.0, 0.94, 0.94, 0.96, 1.0);
+        vec.icon_stop((midX - (25.0 as f32)) as f64, btnCY, 10.0, 0.94, 0.94, 0.96, 1.0);
+        vec.icon_play((midX + (19.0 as f32)) as f64, btnCY, 11.5, 0.96, 0.96, 0.98, 1.0);
+        vec.icon_record((midX + (63.0 as f32)) as f64, btnCY, 11.0, 0.98, 0.94, 0.94, 1.0);
+        let bpm10 = (m.bpm * (10.0 as f32) + (0.5 as f32)) as i32;
+        wg.draw_text_rgb("${bpm10 / 10}.${bpm10 % 10} BPM", (midX + (120.0 as f32)) as f64, (trY + (12.0 as f32)) as f64, 11.5, 0.92, 0.92, 0.92, true, wg.ALIGN_CENTER, 92.0);
+    }
+
+    fn _adjust_info_col(col: i32, delta: i32) -> void {
+        guard let m = self.model else { return; }
+        guard let c = m.current_clip() else { return; }
+        if col == 0 {
+            if let renamed = dlg.prompt_text("Rename Clip", c.name) {
+                if !renamed.isEmpty() { m.push_undo(); c.name = renamed; }
+            }
+        } else if col == 1 { m.push_undo(); c.startBar = fmaxf(0.0 as f32, c.startBar + (delta as f32) * (0.25 as f32)); }
+        else if col == 3 { m.push_undo(); c.lenBars = fmaxf(0.5 as f32, c.lenBars + (delta as f32) * (0.5 as f32)); }
+        else if col == 5 { m.push_undo(); c.muted = !c.muted; }
+        else if col == 7 {
+            m.push_undo();
+            var tr = c.transpose + delta;
+            if tr < -24 { tr = -24; }
+            if tr > 24 { tr = 24; }
+            c.transpose = tr;
+        }
+        m.notify_changed();
+    }
+
+    fn handle_mouse_down(x: f64, y: f64, clicks: i32) -> void {
+        guard let m = self.model else { return; }
+        guard let v = self.view else { return; }
+        let px = x as f32;
+        let py = y as f32;
+        let l = self._layout(v.width(), v.height());
+        let wf = l.wf; let topBarH = l.topBarH;
+        let leftW = l.leftW; let rightW = l.rightW;
+        let rulerH = l.rulerH; let bodyY = l.bodyY; let lowerY = l.lowerY;
+        let bodyH = l.bodyH; let arrX = l.arrX; let arrW = l.arrW; let barW = l.barW;
+        let trY = l.trY; let midX = l.midX; let faderH = l.faderH; let faderTop = l.faderTop;
+
+        if self._showLeft && fabsf(px - leftW) <= (5.0 as f32) && py >= bodyY && py < trY {
+            self._dragKind = 6; self._dragStartX = px; self._dragStartVal = self._leftW; return;
+        }
+        if self._showRight && fabsf(px - (wf - rightW)) <= (5.0 as f32) && py >= bodyY && py < lowerY {
+            self._dragKind = 7; self._dragStartX = px; self._dragStartVal = self._rightW; return;
+        }
+        if self._showLower && fabsf(py - lowerY) <= (5.0 as f32) && px >= leftW {
+            self._dragKind = 8; self._dragStartY = py; self._dragStartVal = self._lowerH; return;
+        }
+
+        if py >= topBarH && py <= bodyY && m.current_clip() != nil {
+            let colW = fminf(92.0 as f32, (wf - (20.0 as f32)) / (10.0 as f32));
+            let col = ((px - (10.0 as f32)) / colW) as i32;
+            if col >= 0 && col < 10 { self._adjust_info_col(col, 1); return; }
+        }
+
+        if py >= trY + (6.0 as f32) && py <= trY + (32.0 as f32) {
+            if px >= midX - (88.0 as f32) && px <= midX - (50.0 as f32) { m.isLooping = !m.isLooping; m.notify_mix_changed(); return; }
+            if px >= midX - (44.0 as f32) && px <= midX - (6.0 as f32) {
+                if m.isPlaying {
+                    if let cb = self.onTogglePlay { cb(); }
+                }
+                m.seek_playhead(0.0); m.notify_mix_changed(); return;
+            }
+            if px >= midX && px <= midX + (38.0 as f32) {
+                if let cb = self.onTogglePlay { cb(); }
+                return;
+            }
+            if px >= midX + (120.0 as f32) && px <= midX + (212.0 as f32) {
+                        let bpm10 = (m.bpm * (10.0 as f32) + (0.5 as f32)) as i32;
+                if let s = dlg.prompt_text("Set BPM (20–300)", "${bpm10 / 10}.${bpm10 % 10}") {
+                    let val = atof(s.UTF8String()) as f32;
+                    if val >= (20.0 as f32) && val <= (300.0 as f32) {
+                        m.push_undo();
+                        m.bpm = val;
+                        m.statusText = "BPM: ${val as i32}";
+                        m.notify_changed();
+                    }
+                }
+                return;
+            }
+        }
+
+        if self._showLeft && px < leftW && py >= bodyY && py < trY {
+            if let st = self._sel_track() {
+                let msY = faderTop + faderH + (8.0 as f32);
+                if py >= msY && py <= msY + (18.0 as f32) {
+                    if px >= (12.0 as f32) && px <= (54.0 as f32) { st.mute = !st.mute; }
+                    else if px >= (60.0 as f32) && px <= (102.0 as f32) { st.solo = !st.solo; }
+                    m.notify_mix_changed(); return;
+                }
+                if py >= faderTop && py <= faderTop + faderH && px >= (20.0 as f32) && px <= (72.0 as f32) {
+                    self._dragKind = 1;
+                    st.volume = wg.clamp01((1.0 as f32) - ((py - faderTop) / faderH));
+                    m.notify_mix_changed(); return;
+                }
+                if fabsf(py - (faderTop - (22.0 as f32))) <= (16.0 as f32) && px >= (36.0 as f32) && px <= (80.0 as f32) {
+                    self._dragKind = 2; self._dragStartY = py; self._dragStartVal = st.pan; return;
+                }
+            }
+        }
+
+        if px >= leftW && px < arrX && py >= bodyY + rulerH && py < lowerY {
+            let t = ((py - (bodyY + rulerH)) / (60.0 as f32)) as i32;
+            if t >= 0 && (t as i64) < (m.tracks.count as i64) {
+                m.selectedTrack = t;
+                let tr = m.tracks[t as usize];
+                let ry = bodyY + rulerH + (t as f32) * (60.0 as f32);
+                if py >= ry + (34.0 as f32) && py <= ry + (50.0 as f32) {
+                    if px >= leftW + (14.0 as f32) && px <= leftW + (36.0 as f32) { tr.mute = !tr.mute; }
+                    else if px >= leftW + (40.0 as f32) && px <= leftW + (62.0 as f32) { tr.solo = !tr.solo; }
+                    else if px >= leftW + (72.0 as f32) && px <= leftW + (154.0 as f32) {
+                        self._dragKind = 3; self._dragIdx = t;
+                        tr.volume = wg.clamp01((px - (leftW + (72.0 as f32))) / (82.0 as f32));
+                    }
+                }
+                m.notify_mix_changed(); return;
+            }
+        }
+
+        if px >= arrX && px < arrX + arrW && py >= bodyY && py <= bodyY + rulerH {
+            self._dragKind = 5;
+            m.seek_playhead(fmaxf(0.0 as f32, ((px - arrX) / barW) * (4.0 as f32)) as f64);
+            m.notify_mix_changed(); return;
+        }
+
+        if px >= arrX && px < arrX + arrW && py >= bodyY + rulerH && py < bodyY + bodyH {
+            var i = (m.clips.count as i32) - 1;
+            while i >= 0 {
+                let c = m.clips[i as usize];
+                let cx = arrX + c.startBar * barW;
+                let cw = c.lenBars * barW;
+                let cy = bodyY + rulerH + (c.trackIdx as f32) * (60.0 as f32) + (4.0 as f32);
+                if px >= cx && px <= cx + cw && py >= cy && py <= cy + (51.0 as f32) {
+                    m.selectedClip = i;
+                    m.selectedTrack = c.trackIdx;
+                    if (c.notes.count as i64) > 0 { m.selectedNote = 0; } else { m.selectedNote = -1; }
+                    if clicks >= 2 {
+                        if let cb = self.onOpenKeyEditor { cb(); }
+                    } else {
+                        m.push_undo();
+                        self._dragKind = 4;
+                        self._dragIdx = i;
+                        self._dragStartX = px;
+                        self._dragStartVal = c.startBar;
+                    }
+                    m.notify_changed(); return;
+                }
+                i = i - 1;
+            }
+            if m.selectedClip != -1 {
+                m.selectedClip = -1;
+                m.selectedNote = -1;
+                m.notify_changed();
+            }
+        }
+    }
+
+    fn handle_mouse_drag(x: f64, y: f64) -> void {
+        if self._dragKind == 0 { return; }
+        guard let m = self.model else { return; }
+        guard let v = self.view else { return; }
+        let px = x as f32;
+        let py = y as f32;
+        let l = self._layout(v.width(), v.height());
+        let leftW = l.leftW; let arrX = l.arrX; let barW = l.barW;
+        let faderH = l.faderH; let faderTop = l.faderTop;
+
+        if self._dragKind == 6 { self._leftW = wg.clamp_f32(self._dragStartVal + (px - self._dragStartX), 160.0 as f32, 340.0 as f32); v.refresh_now(); }
+        else if self._dragKind == 7 { self._rightW = wg.clamp_f32(self._dragStartVal - (px - self._dragStartX), 150.0 as f32, 340.0 as f32); v.refresh_now(); }
+        else if self._dragKind == 8 { self._lowerH = wg.clamp_f32(self._dragStartVal - (py - self._dragStartY), 116.0 as f32, 340.0 as f32); v.refresh_now(); }
+        else if self._dragKind == 1 {
+            if let st = self._sel_track() {
+                st.volume = wg.clamp01((1.0 as f32) - ((py - faderTop) / faderH));
+                v.draw_metal_now();
+            }
+        } else if self._dragKind == 2 {
+            if let st = self._sel_track() {
+                st.pan = wg.clamp_f32(self._dragStartVal + (self._dragStartY - py) / (70.0 as f32), -1.0 as f32, 1.0 as f32);
+                v.draw_metal_now();
+            }
+        } else if self._dragKind == 3 && (self._dragIdx as i64) < (m.tracks.count as i64) {
+            let dTr = m.tracks[self._dragIdx as usize];
+            dTr.volume = wg.clamp01((px - (leftW + (72.0 as f32))) / (82.0 as f32));
+            v.draw_metal_now();
+        } else if self._dragKind == 4 && (self._dragIdx as i64) < (m.clips.count as i64) {
+            let snapped = floorf((self._dragStartVal + (px - self._dragStartX) / barW) * (4.0 as f32) + (0.5 as f32)) * (0.25 as f32);
+            let dCl = m.clips[self._dragIdx as usize];
+            dCl.startBar = wg.clamp_f32(snapped, 0.0 as f32, 11.0 as f32);
+            v.refresh_now();
+        } else if self._dragKind == 5 {
+            m.seek_playhead(fmaxf(0.0 as f32, ((px - arrX) / barW) * (4.0 as f32)) as f64);
+            v.refresh_now();
+        }
+    }
+
+    fn handle_mouse_up(x: f64, y: f64) -> void {
+        let _ = x;
+        let _ = y;
+        let dk = self._dragKind;
+        self._dragKind = 0;
+        if let m = self.model {
+            if dk == 4 { m.notify_changed(); }
+            else if dk >= 1 && dk <= 5 { m.notify_mix_changed(); }
+        }
+    }
+
+    fn handle_key_down(kc: i32, flags: ui64) -> void {
+        if kc == 5 { self._zoomX = fmaxf(0.4 as f32, self._zoomX * (0.8 as f32)); self.refresh(); return; }
+        if kc == 4 { self._zoomX = fminf(4.0 as f32, self._zoomX * (1.25 as f32)); self.refresh(); return; }
+        if let cb = self.onKeyDown { cb(kc, flags); }
+    }
+}
+
+fn make_workspace*(m: mdl.StudioModel) -> WorkspaceController {
+    let wc = WorkspaceController();
+    wc.model = m;
+    let w = ui.window_resizable("Owift Studio — Native Metal + owift_synth", 1380.0, 840.0);
+    w.setMinSize(960.0, 560.0);
+    w.enableFullScreen();
+    w.setDarkAppearance();
+
+    let v = mtl.make_view(0.0, 0.0, 1380.0, 840.0);
+    v.set_full_autoresize();
+    v.on_build_geometry((bw: f64, bh: f64) -> void { wc.build_geometry(bw, bh); });
+    v.on_draw_labels((lw: f64, lh: f64) -> void { wc.draw_labels(lw, lh); });
+    v.on_mouse_down((x: f64, y: f64, c: i32) -> void { wc.handle_mouse_down(x, y, c); });
+    v.on_mouse_dragged((x: f64, y: f64) -> void { wc.handle_mouse_drag(x, y); });
+    v.on_mouse_up((x: f64, y: f64) -> void { wc.handle_mouse_up(x, y); });
+    v.on_key_down((code: i32, fl: ui64) -> void { wc.handle_key_down(code, fl); });
+
+    w.setContentObject(v.native_object());
+    wc.win = w;
+    wc.view = v;
+    return wc;
+}

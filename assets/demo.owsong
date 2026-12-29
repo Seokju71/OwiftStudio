@@ -1,0 +1,131 @@
+{
+  "format": "owsong",
+  "version": 1,
+  "title": "Wizard Adventure Theme",
+  "bpm": 136.0,
+  "ppq": 480,
+  "loopStart": 0,
+  "loopEnd": 3840,
+  "tracks": [
+    {
+      "name": "Lead",
+      "engine": "chip",
+      "channel": 0,
+      "instrument": "lead",
+      "volume": 0.55,
+      "pan": -0.2,
+      "mute": false,
+      "solo": false,
+      "notes": [
+        { "tick": 0, "note": 72, "duration": 210, "velocity": 0.85 },
+        { "tick": 240, "note": 76, "duration": 210, "velocity": 0.8 },
+        { "tick": 480, "note": 79, "duration": 420, "velocity": 0.9 },
+        { "tick": 960, "note": 76, "duration": 210, "velocity": 0.78 },
+        { "tick": 1200, "note": 74, "duration": 210, "velocity": 0.8 },
+        { "tick": 1440, "note": 72, "duration": 420, "velocity": 0.86 },
+        { "tick": 1920, "note": 69, "duration": 210, "velocity": 0.82 },
+        { "tick": 2160, "note": 72, "duration": 210, "velocity": 0.82 },
+        { "tick": 2400, "note": 76, "duration": 420, "velocity": 0.9 },
+        { "tick": 2880, "note": 79, "duration": 210, "velocity": 0.85 },
+        { "tick": 3120, "note": 81, "duration": 210, "velocity": 0.88 },
+        { "tick": 3360, "note": 79, "duration": 420, "velocity": 0.84 }
+      ]
+    },
+    {
+      "name": "FM EPiano",
+      "engine": "fm",
+      "channel": 0,
+      "instrument": "fm_epiano",
+      "volume": 0.5,
+      "pan": 0.25,
+      "mute": false,
+      "solo": false,
+      "notes": [
+        { "tick": 0, "note": 60, "duration": 900, "velocity": 0.75 },
+        { "tick": 960, "note": 64, "duration": 900, "velocity": 0.72 },
+        { "tick": 1920, "note": 57, "duration": 900, "velocity": 0.75 },
+        { "tick": 2880, "note": 62, "duration": 900, "velocity": 0.74 }
+      ]
+    },
+    {
+      "name": "FM Bass",
+      "engine": "fm",
+      "channel": 1,
+      "instrument": "fm_bass",
+      "volume": 0.65,
+      "pan": 0.0,
+      "mute": false,
+      "solo": false,
+      "notes": [
+        { "tick": 0, "note": 48, "duration": 400, "velocity": 0.9 },
+        { "tick": 480, "note": 48, "duration": 400, "velocity": 0.8 },
+        { "tick": 960, "note": 43, "duration": 400, "velocity": 0.88 },
+        { "tick": 1440, "note": 43, "duration": 400, "velocity": 0.8 },
+        { "tick": 1920, "note": 45, "duration": 400, "velocity": 0.9 },
+        { "tick": 2400, "note": 45, "duration": 400, "velocity": 0.8 },
+        { "tick": 2880, "note": 50, "duration": 400, "velocity": 0.88 },
+        { "tick": 3360, "note": 43, "duration": 400, "velocity": 0.82 }
+      ]
+    },
+    {
+      "name": "Kick",
+      "engine": "chip",
+      "channel": 1,
+      "instrument": "kick",
+      "volume": 0.85,
+      "pan": 0.0,
+      "mute": false,
+      "solo": false,
+      "notes": [
+        { "tick": 0, "note": 36, "duration": 180, "velocity": 0.95 },
+        { "tick": 960, "note": 36, "duration": 180, "velocity": 0.92 },
+        { "tick": 1920, "note": 36, "duration": 180, "velocity": 0.95 },
+        { "tick": 2880, "note": 36, "duration": 180, "velocity": 0.92 }
+      ]
+    },
+    {
+      "name": "Snare",
+      "engine": "chip",
+      "channel": 2,
+      "instrument": "snare",
+      "volume": 0.55,
+      "pan": 0.1,
+      "mute": false,
+      "solo": false,
+      "notes": [
+        { "tick": 480, "note": 38, "duration": 150, "velocity": 0.85 },
+        { "tick": 1440, "note": 38, "duration": 150, "velocity": 0.85 },
+        { "tick": 2400, "note": 38, "duration": 150, "velocity": 0.85 },
+        { "tick": 3360, "note": 38, "duration": 150, "velocity": 0.85 }
+      ]
+    },
+    {
+      "name": "HiHat",
+      "engine": "chip",
+      "channel": 3,
+      "instrument": "hihat",
+      "volume": 0.38,
+      "pan": -0.35,
+      "mute": false,
+      "solo": false,
+      "notes": [
+        { "tick": 0, "note": 42, "duration": 90, "velocity": 0.7 },
+        { "tick": 240, "note": 42, "duration": 90, "velocity": 0.45 },
+        { "tick": 480, "note": 42, "duration": 90, "velocity": 0.7 },
+        { "tick": 720, "note": 42, "duration": 90, "velocity": 0.45 },
+        { "tick": 960, "note": 42, "duration": 90, "velocity": 0.7 },
+        { "tick": 1200, "note": 42, "duration": 90, "velocity": 0.45 },
+        { "tick": 1440, "note": 42, "duration": 90, "velocity": 0.7 },
+        { "tick": 1680, "note": 42, "duration": 90, "velocity": 0.45 },
+        { "tick": 1920, "note": 42, "duration": 90, "velocity": 0.7 },
+        { "tick": 2160, "note": 42, "duration": 90, "velocity": 0.45 },
+        { "tick": 2400, "note": 42, "duration": 90, "velocity": 0.7 },
+        { "tick": 2640, "note": 42, "duration": 90, "velocity": 0.45 },
+        { "tick": 2880, "note": 42, "duration": 90, "velocity": 0.7 },
+        { "tick": 3120, "note": 42, "duration": 90, "velocity": 0.45 },
+        { "tick": 3360, "note": 42, "duration": 90, "velocity": 0.7 },
+        { "tick": 3600, "note": 42, "duration": 90, "velocity": 0.45 }
+      ]
+    }
+  ]
+}

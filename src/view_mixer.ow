@@ -1,0 +1,310 @@
+// src/view_mixer.ow — Pure Owift independent Stereo MixConsole window (0 @objc, 0 .h)
+import owift_metal.ui_sdf as mtl
+import owift_synth.engine as engine
+import cocoa_ui.app as ui
+import model as mdl
+import song_io as song
+import widgets as wg
+
+extern "C" fn fmaxf(a: f32, b: f32) -> f32;
+extern "C" fn fminf(a: f32, b: f32) -> f32;
+
+class MixerController* : NSObject {
+    var win*: ui.AppWindow?;
+    var view*: mtl.SdfView?;
+    var model*: mdl.StudioModel?;
+    var _dragKind: i32 = 0; // 0=none, 1=fader, 2=pan
+    var _dragChan: i32 = 0;
+    var _dragStartY: f32 = 0.0 as f32;
+    var _dragStartVal: f32 = 0.0 as f32;
+    var onKeyDown*: ((i32, ui64) -> void)?;
+
+    fn build_geometry(w: f64, h: f64) -> void {
+        guard let m = self.model else { return; }
+        guard let v = self.view else { return; }
+        let b = v.batch();
+        let wf = w as f32;
+        let hf = h as f32;
+        let topBarH: f32 = 34.0 as f32;
+        let zeroC = mtl.rgb(0, 0, 0);
+
+        b.rect(0.0 as f32, 0.0 as f32, wf, topBarH, 0.0 as f32, 0.0 as f32, 0.06 as f32, mtl.rgb(72, 72, 76), zeroC);
+        b.rect(0.0 as f32, topBarH - (1.0 as f32), wf, 1.0 as f32, 0.0 as f32, 0.0 as f32, 0.0 as f32, mtl.rgb(24, 24, 26), zeroC);
+
+        let nTr = m.tracks.count as i32;
+        let total = nTr + 2;
+        let stripW: f32 = 104.0 as f32;
+        let gap: f32 = 8.0 as f32;
+        let sy = topBarH + (10.0 as f32);
+        let sh = fmaxf(280.0 as f32, hf - topBarH - (20.0 as f32));
+
+        var i: i32 = 0;
+        while i < total {
+            let sx = (12.0 as f32) + (i as f32) * (stripW + gap);
+            if sx + stripW > wf - (8.0 as f32) { break; }
+            let isTrk = i < nTr;
+            var vol: f32 = m.masterVol;
+            var pan: f32 = m.masterPan;
+            var mL: f32 = m.masterMeterL;
+            var mR: f32 = m.masterMeterR;
+            var hL: f32 = m.masterPeakHoldL;
+            var hR: f32 = m.masterPeakHoldR;
+            var tag = mtl.rgb(138, 66, 214);
+            var isMuted = false;
+            var isSolo = false;
+
+            if isTrk {
+                let t = m.tracks[i as usize];
+                vol = t.volume;
+                pan = t.pan;
+                mL = t.meterL;
+                mR = t.meterR;
+                hL = t.peakHoldL;
+                hR = t.peakHoldR;
+                tag = wg.track_color(t.colorIdx);
+                isMuted = t.mute;
+                isSolo = t.solo;
+            } else if i == nTr {
+                vol = 0.80 as f32;
+                pan = 0.0 as f32;
+                mL = m.outMeterL;
+                mR = m.outMeterR;
+                hL = m.outPeakHoldL;
+                hR = m.outPeakHoldR;
+                tag = mtl.rgb(196, 48, 140);
+            }
+
+            b.rect(sx, sy, stripW, sh, 4.0 as f32, 1.0 as f32, 0.04 as f32, mtl.rgb(58, 58, 62), mtl.rgb(28, 28, 32));
+            var instFill = mtl.rgb(76, 76, 82);
+            if isTrk { instFill = mtl.rgb(52, 160, 76); }
+            b.rect(sx + (8.0 as f32), sy + (10.0 as f32), stripW - (16.0 as f32), 18.0 as f32, 3.5 as f32, 1.0 as f32, 0.10 as f32, instFill, mtl.rgb(24, 82, 36));
+            b.rect(sx + (8.0 as f32), sy + (34.0 as f32), stripW - (16.0 as f32), 16.0 as f32, 3.5 as f32, 1.0 as f32, 0.08 as f32, mtl.rgb(44, 114, 198), mtl.rgb(22, 58, 104));
+            b.rect(sx + (8.0 as f32), sy + (54.0 as f32), stripW - (16.0 as f32), 16.0 as f32, 3.5 as f32, 1.0 as f32, 0.08 as f32, mtl.rgb(44, 114, 198), mtl.rgb(22, 58, 104));
+
+            let scx = sx + stripW * (0.5 as f32);
+            wg.emit_knob(b, scx, sy + (100.0 as f32), 28.0 as f32, pan);
+            let faderTop = sy + (134.0 as f32);
+            let faderH = fmaxf(80.0 as f32, (sy + sh - (58.0 as f32)) - faderTop);
+            wg.emit_fader(b, scx - (20.0 as f32), faderTop, faderH, vol);
+            wg.emit_stereo_meter_hold(b, scx + (24.0 as f32), faderTop, 16.0 as f32, faderH, mL, mR, hL, hR, true);
+
+            let msY = sy + sh - (46.0 as f32);
+            var mFill = mtl.rgb(72, 72, 76);
+            if isMuted { mFill = mtl.rgb(62, 142, 248); }
+            var sFill = mtl.rgb(72, 72, 76);
+            if isSolo { sFill = mtl.rgb(228, 194, 58); }
+            b.rect(sx + (10.0 as f32), msY, 38.0 as f32, 18.0 as f32, 3.5 as f32, 1.0 as f32, 0.06 as f32, mFill, mtl.rgb(32, 32, 36));
+            b.rect(sx + stripW - (48.0 as f32), msY, 38.0 as f32, 18.0 as f32, 3.5 as f32, 1.0 as f32, 0.06 as f32, sFill, mtl.rgb(32, 32, 36));
+            b.rect(sx + (4.0 as f32), sy + sh - (22.0 as f32), stripW - (8.0 as f32), 17.0 as f32, 2.5 as f32, 0.0 as f32, 0.08 as f32, tag, zeroC);
+            i = i + 1;
+        }
+    }
+
+    fn draw_labels(w: f64, h: f64) -> void {
+        guard let m = self.model else { return; }
+        wg.draw_text_rgb("MixConsole — Stereo L/R (Real-time owift_synth meters)", 14.0, 10.0, 11.5, 0.92, 0.92, 0.92, true, wg.ALIGN_LEFT, 440.0);
+        let nTr = m.tracks.count as i32;
+        let total = nTr + 2;
+        let stripW: f32 = 104.0 as f32;
+        let gap: f32 = 8.0 as f32;
+        let sy: f32 = 44.0 as f32;
+        let sh = fmaxf(280.0 as f32, (h as f32) - (54.0 as f32));
+        var i: i32 = 0;
+        while i < total {
+            let sx = (12.0 as f32) + (i as f32) * (stripW + gap);
+            if (sx + stripW) as f64 > w - 8.0 { break; }
+            let isTrk = i < nTr;
+            var instLabel = "Out";
+            var nameLabel = "Master";
+            var isSolo = false;
+            var pk: f32 = fmaxf(m.masterPeakHoldL, m.masterPeakHoldR);
+            var pan: f32 = m.masterPan;
+            if isTrk {
+                let t = m.tracks[i as usize];
+                instLabel = t.instrument;
+                nameLabel = t.name;
+                isSolo = t.solo;
+                pk = fmaxf(t.peakHoldL, t.peakHoldR);
+                pan = t.pan;
+            } else if i == nTr {
+                instLabel = "Bus";
+                nameLabel = "Stereo Out";
+                pk = fmaxf(m.outPeakHoldL, m.outPeakHoldR);
+                pan = 0.0 as f32;
+            }
+            let innerW = (stripW - (16.0 as f32)) as f64;
+            let innerX = (sx + (8.0 as f32)) as f64;
+            let faderTop = sy + (134.0 as f32);
+            let faderH = fmaxf(80.0 as f32, (sy + sh - (58.0 as f32)) - faderTop);
+            wg.draw_knob_ring(sx + stripW * (0.5 as f32), sy + (100.0 as f32), 28.0 as f32, pan);
+            wg.draw_text_rgb(instLabel, innerX, (sy + (12.0 as f32)) as f64, 9.5, 0.92, 0.92, 0.92, true, wg.ALIGN_CENTER, innerW);
+            wg.draw_text_rgb("Echo", innerX, (sy + (36.0 as f32)) as f64, 9.0, 0.92, 0.92, 0.92, false, wg.ALIGN_CENTER, innerW);
+            wg.draw_text_rgb("LPF", innerX, (sy + (56.0 as f32)) as f64, 9.0, 0.92, 0.92, 0.92, false, wg.ALIGN_CENTER, innerW);
+            wg.draw_text_rgb("${wg.format_db(pk)} dB", innerX, (sy + (119.0 as f32)) as f64, 8.5, 0.78, 0.90, 0.80, true, wg.ALIGN_CENTER, innerW);
+            wg.draw_meter_scale_labels(sx + stripW * (0.5 as f32) + (24.0 as f32), faderTop, faderH);
+            wg.draw_text_rgb("M", (sx + (10.0 as f32)) as f64, (sy + sh - (43.0 as f32)) as f64, 9.5, 0.92, 0.92, 0.92, true, wg.ALIGN_CENTER, 38.0);
+            var sCol: f64 = 0.92;
+            if isSolo { sCol = 0.0; }
+            wg.draw_text_rgb("S", (sx + stripW - (48.0 as f32)) as f64, (sy + sh - (43.0 as f32)) as f64, 9.5, sCol, sCol, sCol, true, wg.ALIGN_CENTER, 38.0);
+            wg.draw_text_rgb(nameLabel, (sx + (4.0 as f32)) as f64, (sy + sh - (19.0 as f32)) as f64, 9.5, 0.92, 0.92, 0.92, true, wg.ALIGN_CENTER, (stripW - (8.0 as f32)) as f64);
+            i = i + 1;
+        }
+    }
+
+    fn handle_mouse_down(x: f64, y: f64, clicks: i32) -> void {
+        let _ = clicks;
+        guard let m = self.model else { return; }
+        guard let v = self.view else { return; }
+        let px = x as f32;
+        let py = y as f32;
+        let nTr = m.tracks.count as i32;
+        let total = nTr + 2;
+        let stripW: f32 = 104.0 as f32;
+        let gap: f32 = 8.0 as f32;
+        let sy: f32 = 44.0 as f32;
+        let sh = fmaxf(280.0 as f32, (v.height() as f32) - (54.0 as f32));
+
+        var i: i32 = 0;
+        while i < total {
+            let sx = (12.0 as f32) + (i as f32) * (stripW + gap);
+            if px >= sx && px <= sx + stripW {
+                let scx = sx + stripW * (0.5 as f32);
+                let msY = sy + sh - (46.0 as f32);
+                if i < nTr && py >= msY && py <= msY + (18.0 as f32) {
+                    let t = m.tracks[i as usize];
+                    if px <= sx + (48.0 as f32) {
+                        t.mute = !t.mute;
+                    } else if px >= sx + stripW - (48.0 as f32) {
+                        t.solo = !t.solo;
+                    }
+                    m.notify_mix_changed();
+                    return;
+                }
+                if py >= sy + (82.0 as f32) && py <= sy + (118.0 as f32) && (i < nTr || i == nTr + 1) {
+                    self._dragKind = 2;
+                    self._dragChan = i;
+                    self._dragStartY = py;
+                    if i < nTr {
+                        let tr = m.tracks[i as usize];
+                        self._dragStartVal = tr.pan;
+                    } else {
+                        self._dragStartVal = m.masterPan;
+                    }
+                    return;
+                }
+                let faderTop = sy + (132.0 as f32);
+                let faderH = fmaxf(80.0 as f32, (sy + sh - (58.0 as f32)) - faderTop);
+                if py >= faderTop && py <= faderTop + faderH && px <= scx + (8.0 as f32) && (i < nTr || i == nTr + 1) {
+                    self._dragKind = 1;
+                    self._dragChan = i;
+                    let val = wg.clamp01((1.0 as f32) - ((py - faderTop) / faderH));
+                    if i < nTr {
+                        let tr = m.tracks[i as usize];
+                        tr.volume = val;
+                    } else {
+                        m.masterVol = val;
+                        engine.set_master(val);
+                    }
+                    m.notify_mix_changed();
+                    return;
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    fn handle_mouse_drag(x: f64, y: f64) -> void {
+        let _ = x;
+        if self._dragKind == 0 { return; }
+        guard let m = self.model else { return; }
+        guard let v = self.view else { return; }
+        let py = y as f32;
+        let nTr = m.tracks.count as i32;
+        if self._dragKind == 1 {
+            let sy: f32 = 44.0 as f32;
+            let sh = fmaxf(280.0 as f32, (v.height() as f32) - (54.0 as f32));
+            let faderTop = sy + (132.0 as f32);
+            let faderH = fmaxf(80.0 as f32, (sy + sh - (58.0 as f32)) - faderTop);
+            let val = wg.clamp01((1.0 as f32) - ((py - faderTop) / faderH));
+            if self._dragChan < nTr {
+                let tr = m.tracks[self._dragChan as usize];
+                tr.volume = val;
+            } else {
+                m.masterVol = val;
+                engine.set_master(val);
+            }
+            v.draw_metal_now();
+        } else if self._dragKind == 2 {
+            let val = wg.clamp_f32(self._dragStartVal + (self._dragStartY - py) / (70.0 as f32), -1.0 as f32, 1.0 as f32);
+            if self._dragChan < nTr {
+                let tr = m.tracks[self._dragChan as usize];
+                tr.pan = val;
+            } else {
+                m.masterPan = val;
+            }
+            v.draw_metal_now();
+        }
+    }
+
+    fn handle_mouse_up(x: f64, y: f64) -> void {
+        let _ = x;
+        let _ = y;
+        let changed = self._dragKind != 0;
+        self._dragKind = 0;
+        if changed {
+            if let m = self.model { m.notify_mix_changed(); }
+        }
+    }
+
+    fn open_or_toggle*() -> void {
+        guard let w = self.win else { return; }
+        if w.isVisible() && w.isKeyWindow() {
+            w.hide();
+        } else {
+            w.show();
+            if let v = self.view { v.refresh(); }
+        }
+    }
+
+    fn refresh*() -> void {
+        if let w = self.win {
+            if w.isVisible() {
+                if let v = self.view { v.refresh(); }
+            }
+        }
+    }
+
+    fn draw_metal_now*() -> void {
+        if let w = self.win {
+            if w.isVisible() {
+                if let v = self.view { v.draw_metal_now(); }
+            }
+        }
+    }
+}
+
+fn make_mixer*(m: mdl.StudioModel) -> MixerController {
+    let mc = MixerController();
+    mc.model = m;
+    let w = ui.window_resizable("MixConsole — Stereo L/R (Metal)", 820.0, 480.0);
+    w.setMinSize(480.0, 340.0);
+    w.setReleasedWhenClosed(false);
+    w.enableFullScreen();
+    w.setDarkAppearance();
+
+    let v = mtl.make_view(0.0, 0.0, 820.0, 480.0);
+    v.set_full_autoresize();
+    v.on_build_geometry((bw: f64, bh: f64) -> void { mc.build_geometry(bw, bh); });
+    v.on_draw_labels((lw: f64, lh: f64) -> void { mc.draw_labels(lw, lh); });
+    v.on_mouse_down((x: f64, y: f64, c: i32) -> void { mc.handle_mouse_down(x, y, c); });
+    v.on_mouse_dragged((x: f64, y: f64) -> void { mc.handle_mouse_drag(x, y); });
+    v.on_mouse_up((x: f64, y: f64) -> void { mc.handle_mouse_up(x, y); });
+    v.on_key_down((kc: i32, fl: ui64) -> void {
+        if let cb = mc.onKeyDown { cb(kc, fl); }
+    });
+
+    w.setContentObject(v.native_object());
+    mc.win = w;
+    mc.view = v;
+    return mc;
+}

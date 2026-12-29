@@ -1,0 +1,13 @@
+[package]
+name = "owift_studio"
+entry = "src/main.ow"
+
+[build]
+# macOS 10.14 (Mojave) 최소 지원.
+# - x86_64 (10.14+): Intel Mac 네이티브 / Apple Silicon Mac(Rosetta 2) 호환
+# - Apple Silicon 네이티브(arm64)는 macOS 11.0 이상 타깃이 필요하므로
+#   릴리즈 시 Universal Binary(x86_64@10.14 + arm64@11.0) 빌드로 통합 (ROADMAP.md 참고).
+macos_min = "10.14"
+arch = "x86_64"
+cflags = ["-O2"]
+frameworks = ["Foundation", "AppKit", "Metal", "MetalKit", "QuartzCore", "CoreText"]
